@@ -5,8 +5,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,20 +28,24 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -53,11 +59,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
+import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
@@ -67,20 +76,23 @@ import kotlinx.coroutines.launch
 @Composable
 fun QueueScreen(
     playbackState: PlaybackUiState,
+    activeAccentColor: Color? = null,
     onBack: () -> Unit,
     onJumpToIndex: (Int) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onClearQueue: () -> Unit
+    onClearQueue: () -> Unit,
+    onSaveQueueAsPlaylist: (String) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val resolvedAccent = activeAccentColor ?: palette.accentSecondary
 
-    var draggingIndex by remember { mutableIntStateOf(-1) }
     var highlightedIndex by remember { mutableIntStateOf(-1) }
+    var showSaveDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(highlightedIndex) {
         if (highlightedIndex >= 0) {
@@ -99,6 +111,27 @@ fun QueueScreen(
             }
         }
     }
+
+    val keyedQueue = remember(playbackState.queue) {
+        val seen = HashMap<Long, Int>()
+        playbackState.queue.map { item ->
+            val occ = seen[item.mediaId] ?: 0
+            seen[item.mediaId] = occ + 1
+            "q_${item.mediaId}_$occ" to item
+        }
+    }
+
+    val dragState = rememberLazyListDragReorderState(
+        listState = listState,
+        itemKeyPrefix = "q_",
+        dataCount = { keyedQueue.size },
+        onMove = { from, to ->
+            if (from in keyedQueue.indices && to in keyedQueue.indices && from != to) {
+                haptics.tick()
+                onMoveItem(from, to)
+            }
+        }
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -138,11 +171,21 @@ fun QueueScreen(
                         Icon(
                             imageVector = Icons.Rounded.MyLocation,
                             contentDescription = "Ir a la pista actual",
-                            tint = palette.accentSecondary
+                            tint = resolvedAccent
                         )
                     }
                 }
                 if (playbackState.queue.isNotEmpty()) {
+                    IconButton(onClick = {
+                        haptics.tick()
+                        showSaveDialog = true
+                    }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = "Guardar cola como playlist",
+                            tint = palette.textPrimary
+                        )
+                    }
                     IconButton(onClick = {
                         haptics.impact()
                         onClearQueue()
@@ -153,7 +196,61 @@ fun QueueScreen(
             }
         }
 
-        if (playbackState.queue.isEmpty()) {
+        // Now Playing Summary Banner vs Upcoming distinction
+        val nowItem = playbackState.queue.getOrNull(playbackState.currentQueueIndex)
+        if (nowItem != null) {
+            val remaining = (playbackState.queue.size - playbackState.currentQueueIndex - 1).coerceAtLeast(0)
+            LiquidGlassCard(
+                cornerRadius = 18.dp,
+                strong = true,
+                tier = LumaGlassTier.ROW,
+                enableBackdropBlur = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp)
+                    .border(BorderStroke(1.2.dp, resolvedAccent.copy(alpha = 0.65f)), RoundedCornerShape(18.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(resolvedAccent.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtworkThumbnail(
+                        artUri = nowItem.artUri,
+                        title = nowItem.title,
+                        modifier = Modifier.size(40.dp),
+                        cornerRadius = 10.dp,
+                        targetSizeDp = 40.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Reproduciendo ahora · $remaining a continuación",
+                            color = resolvedAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${nowItem.title} — ${nowItem.subtitle}",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    MiniEqualizerIndicator(
+                        isPlaying = playbackState.isPlaying,
+                        accentColor = resolvedAccent
+                    )
+                }
+            }
+        }
+
+        if (keyedQueue.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -165,29 +262,29 @@ fun QueueScreen(
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 140.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(
-                    items = playbackState.queue,
-                    key = { idx, item -> "${item.mediaId}_$idx" },
+                    items = keyedQueue,
+                    key = { _, pair -> pair.first },
                     contentType = { _, _ -> "queue_row" }
-                ) { idx, item ->
+                ) { idx, (itemKey, item) ->
                     val isCurrent = idx == playbackState.currentQueueIndex
-                    val isDragging = draggingIndex == idx
+                    val isUpcoming = idx > playbackState.currentQueueIndex
+                    val isDragging = dragState.isDragging(itemKey)
                     val isHighlighted = highlightedIndex == idx
-                    var dragAccum by remember { mutableFloatStateOf(0f) }
 
                     val dragScale by animateFloatAsState(
-                        targetValue = if (isDragging && effects.effectiveAnimations) 1.03f else 1f,
+                        targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
                         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                         label = "queue_drag_scale"
                     )
                     val highlightOverlay by animateColorAsState(
                         targetValue = when {
-                            isDragging -> palette.accentPrimary.copy(alpha = 0.22f)
-                            isHighlighted -> palette.accentSecondary.copy(alpha = 0.24f)
-                            isCurrent -> palette.accentPrimary.copy(alpha = 0.14f)
+                            isDragging -> resolvedAccent.copy(alpha = 0.24f)
+                            isHighlighted -> resolvedAccent.copy(alpha = 0.24f)
+                            isCurrent -> resolvedAccent.copy(alpha = 0.14f)
                             else -> Color.Transparent
                         },
                         animationSpec = tween(durationMillis = effects.duration(300)),
@@ -198,41 +295,44 @@ fun QueueScreen(
                         cornerRadius = 16.dp,
                         strong = isCurrent || isDragging,
                         tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                        enableBackdropBlur = false,
                         onClick = {
-                            haptics.tick()
-                            highlightedIndex = idx
-                            onJumpToIndex(idx)
+                            if (dragState.draggingKey == null) {
+                                haptics.tick()
+                                highlightedIndex = idx
+                                onJumpToIndex(idx)
+                            }
                         },
                         modifier = Modifier
-                            .animateItem()
+                            .then(if (isDragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
+                            .zIndex(if (isDragging) 18f else 0f)
                             .graphicsLayer {
+                                translationY = dragState.currentDisplacementFor(itemKey)
                                 scaleX = dragScale
                                 scaleY = dragScale
                             }
-                            .pointerInput(idx, playbackState.queue.size) {
+                            .then(
+                                if (isCurrent || isDragging) {
+                                    Modifier.border(
+                                        BorderStroke(
+                                            if (isDragging) 1.6.dp else 1.2.dp,
+                                            resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.72f)
+                                        ),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                } else Modifier
+                            )
+                            .pointerInput(dragState, itemKey) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
-                                        dragAccum = 0f
-                                        draggingIndex = idx
+                                        dragState.startDrag(itemKey)
                                         haptics.impact()
                                     },
-                                    onDragEnd = { draggingIndex = -1 },
-                                    onDragCancel = { draggingIndex = -1 },
+                                    onDragEnd = { dragState.endDrag() },
+                                    onDragCancel = { dragState.endDrag() },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        dragAccum += dragAmount.y
-                                        val threshold = 72f
-                                        if (dragAccum > threshold && idx < playbackState.queue.lastIndex) {
-                                            haptics.tick()
-                                            onMoveItem(idx, idx + 1)
-                                            draggingIndex = idx + 1
-                                            dragAccum = 0f
-                                        } else if (dragAccum < -threshold && idx > 0) {
-                                            haptics.tick()
-                                            onMoveItem(idx, idx - 1)
-                                            draggingIndex = idx - 1
-                                            dragAccum = 0f
-                                        }
+                                        dragState.onDragBy(dragAmount.y)
                                     }
                                 )
                             }
@@ -240,37 +340,24 @@ fun QueueScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(highlightOverlay)
+                                .then(if (highlightOverlay != Color.Transparent) Modifier.background(highlightOverlay) else Modifier)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .pointerInput(idx, playbackState.queue.size) {
+                                    .pointerInput(dragState, itemKey) {
                                         detectDragGestures(
                                             onDragStart = {
-                                                dragAccum = 0f
-                                                draggingIndex = idx
+                                                dragState.startDrag(itemKey)
                                                 haptics.tick()
                                             },
-                                            onDragEnd = { draggingIndex = -1 },
-                                            onDragCancel = { draggingIndex = -1 },
+                                            onDragEnd = { dragState.endDrag() },
+                                            onDragCancel = { dragState.endDrag() },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
-                                                dragAccum += dragAmount.y
-                                                val threshold = 68f
-                                                if (dragAccum > threshold && idx < playbackState.queue.lastIndex) {
-                                                    haptics.tick()
-                                                    onMoveItem(idx, idx + 1)
-                                                    draggingIndex = idx + 1
-                                                    dragAccum = 0f
-                                                } else if (dragAccum < -threshold && idx > 0) {
-                                                    haptics.tick()
-                                                    onMoveItem(idx, idx - 1)
-                                                    draggingIndex = idx - 1
-                                                    dragAccum = 0f
-                                                }
+                                                dragState.onDragBy(dragAmount.y)
                                             }
                                         )
                                     }
@@ -279,7 +366,7 @@ fun QueueScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.DragHandle,
                                     contentDescription = "Arrastrar para reordenar",
-                                    tint = if (isDragging) palette.accentSecondary else palette.textMuted,
+                                    tint = if (isDragging) resolvedAccent else palette.textMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -295,50 +382,103 @@ fun QueueScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
-                                    color = if (isCurrent) palette.accentSecondary else palette.textPrimary,
+                                    color = if (isCurrent) resolvedAccent else palette.textPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isCurrent) {
-                                        "Sonando · ${item.subtitle} · ${formatDuration(item.durationMs)}"
-                                    } else {
-                                        "${item.subtitle} · ${formatDuration(item.durationMs)}"
+                                    text = when {
+                                        isCurrent -> "Sonando · ${item.subtitle} · ${formatDuration(item.durationMs)}"
+                                        isUpcoming -> "Siguiente · ${item.subtitle} · ${formatDuration(item.durationMs)}"
+                                        else -> "${item.subtitle} · ${formatDuration(item.durationMs)}"
                                     },
-                                    color = if (isCurrent) palette.accentSecondary.copy(alpha = 0.85f) else palette.textSecondary,
+                                    color = if (isCurrent) resolvedAccent.copy(alpha = 0.85f) else palette.textSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (isCurrent) {
+                                MiniEqualizerIndicator(
+                                    isPlaying = playbackState.isPlaying,
+                                    accentColor = resolvedAccent,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                            }
                             if (idx > 0) {
-                                IconButton(onClick = {
-                                    haptics.tick()
-                                    onMoveItem(idx, idx - 1)
-                                }) {
-                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Subir", tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        onMoveItem(idx, idx - 1)
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Subir", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                                 }
                             }
-                            if (idx < playbackState.queue.lastIndex) {
-                                IconButton(onClick = {
-                                    haptics.tick()
-                                    onMoveItem(idx, idx + 1)
-                                }) {
-                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                            if (idx < keyedQueue.lastIndex) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        onMoveItem(idx, idx + 1)
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                                 }
                             }
-                            IconButton(onClick = {
-                                haptics.tick()
-                                onRemoveItem(idx)
-                            }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Quitar de cola", tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onRemoveItem(idx)
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Quitar de cola", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showSaveDialog) {
+        var playlistName by remember { mutableStateOf("Mi cola") }
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            title = { Text("Guardar cola como playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Se guardarán las pistas de audio presentes en la cola actual.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = playlistName,
+                        onValueChange = { playlistName = it },
+                        singleLine = true,
+                        label = { Text("Nombre de la playlist") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (playlistName.isNotBlank()) {
+                            haptics.impact()
+                            onSaveQueueAsPlaylist(playlistName.trim())
+                            showSaveDialog = false
+                        }
+                    }
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDialog = false }) { Text("Cancelar") }
+            }
+        )
     }
 }

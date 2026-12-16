@@ -306,6 +306,18 @@ class LumaRepository(
         return database.playlistDao().insertPlaylist(PlaylistEntity(name = cleanName))
     }
 
+    suspend fun createPlaylistFromQueue(name: String, queue: List<QueueMediaItem>): Long {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return -1L
+        val audioIds = queue.filter { it.kind == MediaKind.AUDIO }.map { it.mediaId }.distinct()
+        if (audioIds.isEmpty()) return -1L
+        val playlistId = database.playlistDao().insertPlaylist(PlaylistEntity(name = cleanName))
+        if (playlistId > 0L) {
+            database.playlistDao().replacePlaylistOrder(playlistId, audioIds)
+        }
+        return playlistId
+    }
+
     suspend fun renamePlaylist(playlistId: Long, newName: String) {
         val clean = newName.trim()
         if (clean.isEmpty()) return

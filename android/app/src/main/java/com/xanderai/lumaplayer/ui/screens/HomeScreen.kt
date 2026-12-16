@@ -7,7 +7,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,16 +61,19 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import coil.size.Scale
+import com.xanderai.lumaplayer.data.model.AlbumGroup
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.VideoItem
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
+import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.LumaLogoMark
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
+import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.MissingMediaCategoryBanner
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
@@ -81,6 +85,7 @@ fun HomeScreen(
     playbackState: PlaybackUiState,
     tracks: List<AudioTrack>,
     recentTracks: List<AudioTrack>,
+    albums: List<AlbumGroup>,
     videos: List<VideoItem>,
     playlists: List<Playlist>,
     favoriteCount: Int,
@@ -106,11 +111,12 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val context = LocalContext.current
     val density = LocalDensity.current
-    val videoThumbW = remember(density) { with(density) { 160.dp.roundToPx() } }
-    val videoThumbH = remember(density) { with(density) { 96.dp.roundToPx() } }
+    val videoThumbW = remember(density) { with(density) { 184.dp.roundToPx() } }
+    val videoThumbH = remember(density) { with(density) { 108.dp.roundToPx() } }
     val featuredRecents = remember(recentTracks, tracks) {
-        if (recentTracks.isNotEmpty()) recentTracks.take(10) else tracks.take(10)
+        if (recentTracks.isNotEmpty()) recentTracks.take(12) else tracks.take(12)
     }
+    val featuredAlbums = remember(albums) { albums.take(10) }
     val recentVideos = remember(videos) { videos.take(10) }
     val topPlaylists = remember(playlists) { playlists.take(4) }
 
@@ -205,7 +211,7 @@ fun HomeScreen(
             }
         }
 
-        // Quick Action Shortcuts (non-duplicate utility tools & deep actions)
+        // Quick Action Shortcuts
         item(key = "home_shortcuts", contentType = "shortcuts") {
             val shortcuts = remember(playbackState.queue.size, favoriteCount) {
                 listOf(
@@ -371,7 +377,7 @@ fun HomeScreen(
             }
         }
 
-        // Recientes Carousel
+        // Recientes Cover Flow 3D Carousel
         item(key = "home_recents_section", contentType = "recents") {
             Column {
                 SectionHeader(
@@ -379,7 +385,7 @@ fun HomeScreen(
                     actionLabel = "Ver todo",
                     onAction = onNavigateMusic
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 if (featuredRecents.isEmpty()) {
                     LiquidGlassCard(
                         modifier = Modifier
@@ -394,32 +400,62 @@ fun HomeScreen(
                         )
                     }
                 } else {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        itemsIndexed(
-                            items = featuredRecents,
-                            key = { _, t -> "recent_${t.id}" },
-                            contentType = { _, _ -> "recent_track" }
-                        ) { idx, track ->
-                            Column(
-                                modifier = Modifier
-                                    .width(126.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .clickable { onPlayTracks(featuredRecents, idx) }
-                            ) {
-                                ArtworkThumbnail(
-                                    artUri = track.albumArtUri,
-                                    title = track.title,
-                                    modifier = Modifier.size(126.dp),
-                                    cornerRadius = 18.dp,
-                                    targetSizeDp = 126.dp
+                    CoverFlowCarousel(
+                        items = featuredRecents,
+                        key = { _, t -> "recent_${t.id}" },
+                        baseCardWidth = 154.dp,
+                        onItemClick = { idx, _ -> onPlayTracks(featuredRecents, idx) },
+                        contentType = "recent_track"
+                    ) { _, track, isCentered, cardWidth, onCardClick ->
+                        val isTrackPlaying = track.id == playbackState.currentMediaId
+                        LiquidGlassCard(
+                            cornerRadius = 20.dp,
+                            strong = isCentered || isTrackPlaying,
+                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            enableBackdropBlur = false,
+                            onClick = onCardClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isTrackPlaying) {
+                                        Modifier.border(
+                                            BorderStroke(1.5.dp, palette.accentSecondary.copy(alpha = 0.78f)),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                    } else Modifier
                                 )
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Box {
+                                    ArtworkThumbnail(
+                                        artUri = track.albumArtUri,
+                                        title = track.title,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(cardWidth - 20.dp),
+                                        cornerRadius = 14.dp,
+                                        targetSizeDp = 156.dp
+                                    )
+                                    if (isTrackPlaying) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(8.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        ) {
+                                            MiniEqualizerIndicator(
+                                                isPlaying = playbackState.isPlaying,
+                                                accentColor = palette.accentSecondary
+                                            )
+                                        }
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = track.title,
-                                    color = palette.textPrimary,
+                                    color = if (isTrackPlaying) palette.accentSecondary else palette.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -439,7 +475,75 @@ fun HomeScreen(
             }
         }
 
-        // Vídeos locales Carousel
+        // Álbumes destacados Cover Flow 3D
+        if (featuredAlbums.isNotEmpty()) {
+            item(key = "home_albums_section", contentType = "albums") {
+                Column {
+                    SectionHeader(
+                        title = "Álbumes destacados",
+                        actionLabel = "Ver todo",
+                        onAction = onNavigateMusic
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    CoverFlowCarousel(
+                        items = featuredAlbums,
+                        key = { _, a -> "home_alb_${a.albumId}_${a.name}" },
+                        baseCardWidth = 156.dp,
+                        onItemClick = { _, album -> onPlayTracks(album.tracks, 0) },
+                        contentType = "featured_album"
+                    ) { _, album, isCentered, cardWidth, onCardClick ->
+                        val containsPlaying = album.tracks.any { it.id == playbackState.currentMediaId }
+                        LiquidGlassCard(
+                            cornerRadius = 20.dp,
+                            strong = isCentered || containsPlaying,
+                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            enableBackdropBlur = false,
+                            onClick = onCardClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (containsPlaying) {
+                                        Modifier.border(
+                                            BorderStroke(1.5.dp, palette.accentSecondary.copy(alpha = 0.72f)),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                    } else Modifier
+                                )
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                ArtworkThumbnail(
+                                    artUri = album.artUri,
+                                    title = album.name,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(cardWidth - 20.dp),
+                                    cornerRadius = 14.dp,
+                                    targetSizeDp = 156.dp
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = album.name,
+                                    color = if (containsPlaying) palette.accentSecondary else palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${album.artist} · ${album.tracks.size}",
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Vídeos locales Cover Flow 3D Carousel
         if (recentVideos.isNotEmpty()) {
             item(key = "home_videos_section", contentType = "videos") {
                 Column {
@@ -448,78 +552,78 @@ fun HomeScreen(
                         actionLabel = "Ver todo",
                         onAction = onNavigateVideos
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(
-                            items = recentVideos,
-                            key = { "home_vid_${it.id}" },
-                            contentType = { "recent_video" }
-                        ) { video ->
-                            val videoReq = remember(context, video.contentUri, videoThumbW, videoThumbH) {
-                                ImageRequest.Builder(context)
-                                    .data(video.contentUri)
-                                    .videoFrameMillis(1500)
-                                    .size(videoThumbW, videoThumbH)
-                                    .scale(Scale.FILL)
-                                    .allowRgb565(true)
-                                    .crossfade(false)
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .diskCachePolicy(CachePolicy.ENABLED)
-                                    .build()
-                            }
-                            LiquidGlassCard(
-                                cornerRadius = 18.dp,
-                                onClick = { onPlayVideo(video) },
-                                modifier = Modifier.width(176.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(96.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(palette.backgroundMid),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        AsyncImage(
-                                            model = videoReq,
-                                            contentDescription = video.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Text(
-                                            text = formatDuration(video.durationMs),
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(6.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color.Black.copy(alpha = 0.65f))
-                                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = video.title,
-                                        color = palette.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                    Spacer(modifier = Modifier.height(6.dp))
+                    CoverFlowCarousel(
+                        items = recentVideos,
+                        key = { _, v -> "home_vid_${v.id}" },
+                        baseCardWidth = 192.dp,
+                        onItemClick = { _, video -> onPlayVideo(video) },
+                        contentType = "recent_video"
+                    ) { _, video, isCentered, _, onCardClick ->
+                        val videoReq = remember(context, video.contentUri, videoThumbW, videoThumbH) {
+                            ImageRequest.Builder(context)
+                                .data(video.contentUri)
+                                .videoFrameMillis(1500)
+                                .size(videoThumbW, videoThumbH)
+                                .scale(Scale.FILL)
+                                .allowRgb565(true)
+                                .crossfade(false)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        }
+                        LiquidGlassCard(
+                            cornerRadius = 20.dp,
+                            strong = isCentered,
+                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            enableBackdropBlur = false,
+                            onClick = onCardClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(9.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(106.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.backgroundMid),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = videoReq,
+                                        contentDescription = video.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                     Text(
-                                        text = video.folderName,
-                                        color = palette.textMuted,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = formatDuration(video.durationMs),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
                                     )
                                 }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = video.title,
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = video.folderName,
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

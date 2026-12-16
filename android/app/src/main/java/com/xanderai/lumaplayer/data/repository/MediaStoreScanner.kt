@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import com.xanderai.lumaplayer.data.local.TrackMetadataOverrideEntity
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.LyricLine
+import com.xanderai.lumaplayer.data.model.LyricWord
 import com.xanderai.lumaplayer.data.model.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.charset.Charset
 
 class MediaStoreScanner(
     private val context: Context,
@@ -295,89 +297,269 @@ class MediaStoreScanner(
             val audioFile = File(track.filePath)
             val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
             if (lrcFile.exists() && lrcFile.canRead()) {
-                val parsed = parseLrcContent(lrcFile.readText())
+                val parsed = parseLrcContent(lrcFile.readText(), track.durationMs)
                 if (parsed.isNotEmpty()) return@withContext parsed
             }
             val txtFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.txt")
             if (txtFile.exists() && txtFile.canRead()) {
-                val lines = txtFile.readLines()
-                    .filter { it.isNotBlank() }
-                    .mapIndexed { idx, line -> LyricLine(timeMs = idx * 4000L, text = line.trim()) }
+                val rawTxt = txtFile.readText()
+                val lrcFromTxt = parseLrcContent(rawTxt, track.durationMs)
+                if (lrcFromTxt.isNotEmpty()) return@withContext lrcFromTxt
+                val lines = rawTxt.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { line ->
+                        LyricLine(
+                            timeMs = -1L,
+                            text = line,
+                            isSynchronized = false
+                        )
+                    }
                 if (lines.isNotEmpty()) return@withContext lines
             }
         }
 
-        val embedded = extractId3Uslt(track)
-        if (!embedded.isNullOrBlank()) {
-            val lrcParsed = parseLrcContent(embedded)
-            if (lrcParsed.isNotEmpty()) return@withContext lrcParsed
-            return@withContext embedded.lines()
-                .filter { it.isNotBlank() }
-                .mapIndexed { idx, line -> LyricLine(timeMs = idx * 4000L, text = line.trim()) }
-        }
+        val id3Lyrics = extractId3Lyrics(track)
+        if (id3Lyrics.isNotEmpty()) return@withContext id3Lyrics
         emptyList()
     }
 
-    private fun extractId3Uslt(track: AudioTrack): String? {
+    private fun extractId3Lyrics(track: AudioTrack): List<LyricLine> {
         return runCatching {
             resolver.openInputStream(track.contentUri)?.use { stream ->
                 val header = ByteArray(10)
-                if (stream.read(header) != 10) return@use null
+                if (stream.read(header) != 10) return@use emptyList()
                 if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
-                    return@use null
+                    return@use emptyList()
                 }
+                val majorVersion = header[3].toInt() and 0xFF
+                val synchsafeFrames = majorVersion >= 4
                 val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
                     ((header[7].toInt() and 0x7F) shl 14) or
                     ((header[8].toInt() and 0x7F) shl 7) or
                     (header[9].toInt() and 0x7F)
-                val safeSize = tagSize.coerceAtMost(512 * 1024)
+                val safeSize = tagSize.coerceAtMost(768 * 1024)
                 val tagBytes = ByteArray(safeSize)
-                val readCount = stream.read(tagBytes)
-                if (readCount <= 0) return@use null
-                val raw = String(tagBytes, 0, readCount, Charsets.ISO_8859_1)
-                val usltIdx = raw.indexOf("USLT")
-                if (usltIdx < 0 || usltIdx + 14 >= readCount) return@use null
-                val frameSize = ((tagBytes[usltIdx + 4].toInt() and 0xFF) shl 24) or
-                    ((tagBytes[usltIdx + 5].toInt() and 0xFF) shl 16) or
-                    ((tagBytes[usltIdx + 6].toInt() and 0xFF) shl 8) or
-                    (tagBytes[usltIdx + 7].toInt() and 0xFF)
-                val start = usltIdx + 10
-                val end = (start + frameSize).coerceAtMost(readCount)
-                if (end <= start + 4) return@use null
-                val encodingByte = tagBytes[start].toInt() and 0xFF
-                val charset = when (encodingByte) {
-                    1, 2 -> Charsets.UTF_16
-                    3 -> Charsets.UTF_8
-                    else -> Charsets.ISO_8859_1
+                var readCount = 0
+                while (readCount < safeSize) {
+                    val r = stream.read(tagBytes, readCount, safeSize - readCount)
+                    if (r <= 0) break
+                    readCount += r
                 }
-                var textStart = start + 4
-                while (textStart < end && tagBytes[textStart] != 0.toByte()) textStart++
-                while (textStart < end && tagBytes[textStart] == 0.toByte()) textStart++
-                if (textStart >= end) return@use null
-                String(tagBytes, textStart, end - textStart, charset).trim('\u0000', ' ', '\r', '\n')
-            }
-        }.getOrNull()
+                if (readCount <= 10) return@use emptyList()
+
+                var pos = 0
+                if ((header[5].toInt() and 0x40) != 0 && readCount > 4) {
+                    pos += readId3Int32(tagBytes, 0, synchsafeFrames).coerceAtLeast(4)
+                }
+
+                var usltText: String? = null
+                val syltLines = mutableListOf<LyricLine>()
+
+                while (pos + 10 < readCount) {
+                    val frameId = String(tagBytes, pos, 4, Charsets.ISO_8859_1)
+                    if (frameId.all { it == '\u0000' }) break
+                    val frameSize = readId3Int32(tagBytes, pos + 4, synchsafeFrames)
+                    if (frameSize <= 0 || pos + 10 + frameSize > readCount) break
+                    val start = pos + 10
+                    val end = start + frameSize
+
+                    if (frameId == "SYLT" && syltLines.isEmpty() && frameSize > 7) {
+                        syltLines.addAll(parseSyltFrame(tagBytes, start, end))
+                    } else if (frameId == "USLT" && usltText == null && frameSize > 4) {
+                        usltText = parseUsltFrame(tagBytes, start, end)
+                    }
+                    pos += 10 + frameSize
+                }
+
+                if (syltLines.isNotEmpty()) {
+                    return@use finalizeLyricTimings(syltLines, track.durationMs)
+                }
+                if (!usltText.isNullOrBlank()) {
+                    val lrcParsed = parseLrcContent(usltText, track.durationMs)
+                    if (lrcParsed.isNotEmpty()) return@use lrcParsed
+                    return@use usltText.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { LyricLine(timeMs = -1L, text = it, isSynchronized = false) }
+                }
+                emptyList()
+            } ?: emptyList()
+        }.getOrDefault(emptyList())
     }
 
-    private fun parseLrcContent(content: String): List<LyricLine> {
-        val regex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?](.*)""")
-        val result = mutableListOf<LyricLine>()
-        content.lineSequence().forEach { line ->
-            val match = regex.find(line.trim()) ?: return@forEach
-            val min = match.groupValues[1].toLongOrNull() ?: 0L
-            val sec = match.groupValues[2].toLongOrNull() ?: 0L
-            val fracRaw = match.groupValues[3]
-            val msPart = when (fracRaw.length) {
-                1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
-                2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
-                3 -> fracRaw.toLongOrNull() ?: 0L
-                else -> 0L
+    private fun readId3Int32(buf: ByteArray, offset: Int, synchsafe: Boolean): Int {
+        return if (synchsafe) {
+            ((buf[offset].toInt() and 0x7F) shl 21) or
+                ((buf[offset + 1].toInt() and 0x7F) shl 14) or
+                ((buf[offset + 2].toInt() and 0x7F) shl 7) or
+                (buf[offset + 3].toInt() and 0x7F)
+        } else {
+            ((buf[offset].toInt() and 0xFF) shl 24) or
+                ((buf[offset + 1].toInt() and 0xFF) shl 16) or
+                ((buf[offset + 2].toInt() and 0xFF) shl 8) or
+                (buf[offset + 3].toInt() and 0xFF)
+        }
+    }
+
+    private fun charsetForId3Encoding(encodingByte: Int): Charset = when (encodingByte) {
+        1, 2 -> Charsets.UTF_16
+        3 -> Charsets.UTF_8
+        else -> Charsets.ISO_8859_1
+    }
+
+    private fun parseUsltFrame(data: ByteArray, start: Int, end: Int): String? {
+        val encodingByte = data[start].toInt() and 0xFF
+        val charset = charsetForId3Encoding(encodingByte)
+        var textStart = start + 4
+        if (encodingByte == 1 || encodingByte == 2) {
+            while (textStart + 1 < end && !(data[textStart] == 0.toByte() && data[textStart + 1] == 0.toByte())) {
+                textStart += 2
             }
-            val text = match.groupValues[4].trim()
-            if (text.isNotEmpty()) {
-                result.add(LyricLine(timeMs = min * 60_000L + sec * 1000L + msPart, text = text))
+            textStart += 2
+        } else {
+            while (textStart < end && data[textStart] != 0.toByte()) textStart++
+            textStart++
+        }
+        if (textStart >= end) return null
+        return String(data, textStart, end - textStart, charset).trim('\u0000', ' ', '\r', '\n')
+    }
+
+    private fun parseSyltFrame(data: ByteArray, start: Int, end: Int): List<LyricLine> {
+        val encodingByte = data[start].toInt() and 0xFF
+        val timestampFormat = data[start + 4].toInt() and 0xFF
+        // Format 2 = milliseconds as unit; format 1 = MPEG frames (skip if not ms)
+        if (timestampFormat != 2) return emptyList()
+        val charset = charsetForId3Encoding(encodingByte)
+        var idx = start + 6
+        if (encodingByte == 1 || encodingByte == 2) {
+            while (idx + 1 < end && !(data[idx] == 0.toByte() && data[idx + 1] == 0.toByte())) idx += 2
+            idx += 2
+        } else {
+            while (idx < end && data[idx] != 0.toByte()) idx++
+            idx++
+        }
+        val lines = mutableListOf<LyricLine>()
+        while (idx < end - 4) {
+            val strStart = idx
+            if (encodingByte == 1 || encodingByte == 2) {
+                while (idx + 1 < end && !(data[idx] == 0.toByte() && data[idx + 1] == 0.toByte())) idx += 2
+                val text = String(data, strStart, (idx - strStart).coerceAtLeast(0), charset).trim()
+                idx += 2
+                if (idx + 4 > end) break
+                val ts = ((data[idx].toLong() and 0xFF) shl 24) or
+                    ((data[idx + 1].toLong() and 0xFF) shl 16) or
+                    ((data[idx + 2].toLong() and 0xFF) shl 8) or
+                    (data[idx + 3].toLong() and 0xFF)
+                idx += 4
+                if (text.isNotEmpty()) lines.add(LyricLine(timeMs = ts, text = text, isSynchronized = true))
+            } else {
+                while (idx < end && data[idx] != 0.toByte()) idx++
+                val text = String(data, strStart, (idx - strStart).coerceAtLeast(0), charset).trim()
+                idx++
+                if (idx + 4 > end) break
+                val ts = ((data[idx].toLong() and 0xFF) shl 24) or
+                    ((data[idx + 1].toLong() and 0xFF) shl 16) or
+                    ((data[idx + 2].toLong() and 0xFF) shl 8) or
+                    (data[idx + 3].toLong() and 0xFF)
+                idx += 4
+                if (text.isNotEmpty()) lines.add(LyricLine(timeMs = ts, text = text, isSynchronized = true))
             }
         }
-        return result.sortedBy { it.timeMs }
+        return lines
+    }
+
+    private fun parseLrcContent(content: String, trackDurationMs: Long): List<LyricLine> {
+        val lineTagRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+        val offsetRegex = Regex("""\[offset:([+-]?\d+)]""", RegexOption.IGNORE_CASE)
+        val wordTagRegex = Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
+
+        var globalOffsetMs = 0L
+        val parsed = mutableListOf<LyricLine>()
+
+        content.lineSequence().forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) return@forEach
+
+            offsetRegex.find(trimmed)?.let { offMatch ->
+                globalOffsetMs = offMatch.groupValues[1].toLongOrNull() ?: 0L
+                return@forEach
+            }
+
+            val lineMatches = lineTagRegex.findAll(trimmed).toList()
+            if (lineMatches.isEmpty()) return@forEach
+
+            val bodyStart = lineMatches.last().range.last + 1
+            val rawBody = if (bodyStart < trimmed.length) trimmed.substring(bodyStart).trim() else ""
+            if (rawBody.isEmpty()) return@forEach
+
+            val wordMatches = wordTagRegex.findAll(rawBody).toList()
+            val cleanText: String
+            val words: List<LyricWord>
+            if (wordMatches.isNotEmpty()) {
+                val builtText = StringBuilder()
+                val rawWords = mutableListOf<Pair<Long, String>>()
+                wordMatches.forEach { wm ->
+                    val ts = parseTagMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]) + globalOffsetMs
+                    val token = wm.groupValues[4]
+                    if (token.isNotEmpty()) {
+                        builtText.append(token)
+                        rawWords.add(ts.coerceAtLeast(0L) to token)
+                    }
+                }
+                cleanText = builtText.toString().trim()
+                words = rawWords.mapIndexed { idx, (startMs, token) ->
+                    val nextStart = rawWords.getOrNull(idx + 1)?.first ?: (startMs + 650L)
+                    LyricWord(startMs = startMs, endMs = nextStart.coerceAtLeast(startMs + 80L), text = token)
+                }
+            } else {
+                cleanText = rawBody
+                words = emptyList()
+            }
+
+            if (cleanText.isNotEmpty()) {
+                lineMatches.forEach { lm ->
+                    val ts = (parseTagMs(lm.groupValues[1], lm.groupValues[2], lm.groupValues[3]) + globalOffsetMs)
+                        .coerceAtLeast(0L)
+                    parsed.add(
+                        LyricLine(
+                            timeMs = ts,
+                            text = cleanText,
+                            words = words,
+                            isSynchronized = true
+                        )
+                    )
+                }
+            }
+        }
+        return finalizeLyricTimings(parsed, trackDurationMs)
+    }
+
+    private fun parseTagMs(minRaw: String, secRaw: String, fracRaw: String): Long {
+        val min = minRaw.toLongOrNull() ?: 0L
+        val sec = secRaw.toLongOrNull() ?: 0L
+        val msPart = when (fracRaw.length) {
+            1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
+            2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
+            3 -> fracRaw.toLongOrNull() ?: 0L
+            else -> 0L
+        }
+        return min * 60_000L + sec * 1000L + msPart
+    }
+
+    private fun finalizeLyricTimings(lines: List<LyricLine>, trackDurationMs: Long): List<LyricLine> {
+        if (lines.isEmpty()) return emptyList()
+        val sorted = lines.sortedBy { it.timeMs }
+        return sorted.mapIndexed { idx, line ->
+            val nextTime = sorted.getOrNull(idx + 1)?.timeMs
+            val computedEnd = nextTime ?: if (trackDurationMs > line.timeMs) trackDurationMs else line.timeMs + 5000L
+            val adjustedWords = if (line.words.isNotEmpty()) {
+                line.words.mapIndexed { wIdx, w ->
+                    val nextW = line.words.getOrNull(wIdx + 1)?.startMs ?: computedEnd
+                    w.copy(endMs = nextW.coerceAtLeast(w.startMs + 80L))
+                }
+            } else emptyList()
+            line.copy(endTimeMs = computedEnd, words = adjustedWords)
+        }
     }
 }

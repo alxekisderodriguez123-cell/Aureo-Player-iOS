@@ -6,9 +6,13 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import android.util.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
+import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,6 +27,7 @@ class ArtworkCacheManager(private val context: Context) {
     private val cacheDir = File(context.cacheDir, "luma_artwork_cache").apply { mkdirs() }
     private val noArtMarkerDir = File(context.cacheDir, "luma_no_art_markers").apply { mkdirs() }
     private val extractionSemaphore = Semaphore(3)
+    private val paletteMemoryCache = LruCache<String, DynamicArtworkPalette>(128)
 
     fun getCachedArtworkUri(trackId: Long, dateModifiedSec: Long, customCoverPath: String?): Uri? {
         if (!customCoverPath.isNullOrBlank()) {
@@ -128,49 +133,164 @@ class ArtworkCacheManager(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun extractAmbientColors(artUri: Uri?): Pair<Color, Color>? = withContext(Dispatchers.IO) {
+    suspend fun extractDynamicPalette(
+        artUri: Uri?,
+        isDark: Boolean
+    ): DynamicArtworkPalette? = withContext(Dispatchers.IO) {
         if (artUri == null) return@withContext null
-        runCatching {
+        val cacheKey = "${artUri}_$isDark"
+        paletteMemoryCache.get(cacheKey)?.let { return@withContext it }
+
+        val extracted = runCatching {
             context.contentResolver.openInputStream(artUri)?.use { stream ->
                 val opts = BitmapFactory.Options().apply {
-                    inSampleSize = 16
+                    inSampleSize = 12
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 val bmp = BitmapFactory.decodeStream(stream, null, opts) ?: return@use null
                 try {
-                    val w = bmp.width
-                    val h = bmp.height
-                    if (w <= 0 || h <= 0) return@use null
-                    var r1 = 0L; var g1 = 0L; var b1 = 0L; var c1 = 0L
-                    var r2 = 0L; var g2 = 0L; var b2 = 0L; var c2 = 0L
-                    for (y in 0 until h step 2) {
-                        for (x in 0 until w step 2) {
-                            val px = bmp.getPixel(x, y)
-                            val r = android.graphics.Color.red(px)
-                            val g = android.graphics.Color.green(px)
-                            val b = android.graphics.Color.blue(px)
-                            if (y < h / 2) {
-                                r1 += r; g1 += g; b1 += b; c1++
-                            } else {
-                                r2 += r; g2 += g; b2 += b; c2++
-                            }
-                        }
-                    }
-                    val topColor = if (c1 > 0) {
-                        Color((r1 / c1).toInt(), (g1 / c1).toInt(), (b1 / c1).toInt())
-                    } else Color(0xFF3FA9FF)
-                    val bottomColor = if (c2 > 0) {
-                        Color((r2 / c2).toInt(), (g2 / c2).toInt(), (b2 / c2).toInt())
-                    } else Color(0xFF6A4CFF)
-                    topColor to bottomColor
+                    computePaletteFromBitmap(bmp, isDark)
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
             }
         }.getOrNull()
+
+        if (extracted != null) {
+            paletteMemoryCache.put(cacheKey, extracted)
+        }
+        extracted
+    }
+
+    suspend fun extractAmbientColors(artUri: Uri?): Pair<Color, Color>? {
+        val dyn = extractDynamicPalette(artUri, isDark = true) ?: return null
+        return dyn.primary to dyn.complementary
+    }
+
+    private fun computePaletteFromBitmap(bmp: Bitmap, isDark: Boolean): DynamicArtworkPalette {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) {
+            return DynamicArtworkPalette(
+                primary = Color(0xFF3FA9FF),
+                secondary = Color(0xFF7CE8FF),
+                accent = Color(0xFF9C6BFF),
+                complementary = Color(0xFF6A4CFF),
+                contrast = if (isDark) Color.White else Color(0xFF0B1730),
+                hasArtwork = false
+            )
+        }
+
+        // Quantize pixels into 12 hue buckets + neutral bucket for representative multi-color selection
+        val bucketCount = 13 // 0..11 hue sectors, 12 neutral
+        val sumR = LongArray(bucketCount)
+        val sumG = LongArray(bucketCount)
+        val sumB = LongArray(bucketCount)
+        val score = DoubleArray(bucketCount)
+        val count = IntArray(bucketCount)
+        val hsl = FloatArray(3)
+
+        val stepX = (w / 28).coerceAtLeast(1)
+        val stepY = (h / 28).coerceAtLeast(1)
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val px = bmp.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                ColorUtils.RGBToHSL(r, g, b, hsl)
+                val sat = hsl[1]
+                val lum = hsl[2]
+                // Skip near-black & blown-out white pixels when scoring vibrant colors
+                if (lum < 0.06f || lum > 0.96f) continue
+                val bucket = if (sat < 0.14f) 12 else ((hsl[0] / 30f).toInt().coerceIn(0, 11))
+                val weight = if (bucket == 12) 0.4 else (0.7 + sat * 2.2 + (1f - kotlin.math.abs(lum - 0.52f)) * 0.6)
+                sumR[bucket] += r
+                sumG[bucket] += g
+                sumB[bucket] += b
+                score[bucket] += weight
+                count[bucket]++
+            }
+        }
+
+        val ranked = (0 until bucketCount)
+            .filter { count[it] > 0 }
+            .sortedByDescending { score[it] }
+            .map { idx ->
+                android.graphics.Color.rgb(
+                    (sumR[idx] / count[idx]).toInt(),
+                    (sumG[idx] / count[idx]).toInt(),
+                    (sumB[idx] / count[idx]).toInt()
+                )
+            }
+
+        val basePrimary = ranked.firstOrNull() ?: android.graphics.Color.rgb(63, 169, 255)
+        val baseSecondary = ranked.firstOrNull {
+            hueDistance(basePrimary, it) >= 28f
+        } ?: shiftHue(basePrimary, 36f)
+        val baseAccent = ranked.firstOrNull {
+            hueDistance(basePrimary, it) >= 65f && hueDistance(baseSecondary, it) >= 35f
+        } ?: shiftHue(basePrimary, 145f)
+        val baseComplementary = ranked.firstOrNull {
+            hueDistance(basePrimary, it) >= 110f
+        } ?: shiftHue(basePrimary, 180f)
+
+        val primaryColor = adaptColorForSurface(basePrimary, isDark, minSat = 0.42f, minLumDark = 0.54f, maxLumLight = 0.44f)
+        val secondaryColor = adaptColorForSurface(baseSecondary, isDark, minSat = 0.46f, minLumDark = 0.62f, maxLumLight = 0.48f)
+        val accentColor = adaptColorForSurface(baseAccent, isDark, minSat = 0.52f, minLumDark = 0.64f, maxLumLight = 0.45f)
+        val complementaryColor = adaptColorForSurface(baseComplementary, isDark, minSat = 0.44f, minLumDark = 0.56f, maxLumLight = 0.46f)
+
+        val contrastColor = if (ColorUtils.calculateLuminance(primaryColor.toArgb()) > 0.42) {
+            Color(0xFF0A1426)
+        } else {
+            Color(0xFFF9FBFF)
+        }
+
+        return DynamicArtworkPalette(
+            primary = primaryColor,
+            secondary = secondaryColor,
+            accent = accentColor,
+            complementary = complementaryColor,
+            contrast = contrastColor,
+            hasArtwork = true
+        )
+    }
+
+    private fun hueDistance(c1: Int, c2: Int): Float {
+        val h1 = FloatArray(3); ColorUtils.colorToHSL(c1, h1)
+        val h2 = FloatArray(3); ColorUtils.colorToHSL(c2, h2)
+        val diff = kotlin.math.abs(h1[0] - h2[0])
+        return kotlin.math.min(diff, 360f - diff)
+    }
+
+    private fun shiftHue(colorInt: Int, deltaDeg: Float): Int {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorInt, hsl)
+        hsl[0] = (hsl[0] + deltaDeg) % 360f
+        hsl[1] = hsl[1].coerceAtLeast(0.50f)
+        return ColorUtils.HSLToColor(hsl)
+    }
+
+    private fun adaptColorForSurface(
+        colorInt: Int,
+        isDark: Boolean,
+        minSat: Float,
+        minLumDark: Float,
+        maxLumLight: Float
+    ): Color {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorInt, hsl)
+        hsl[1] = hsl[1].coerceIn(minSat, 0.92f)
+        hsl[2] = if (isDark) {
+            hsl[2].coerceIn(minLumDark, 0.78f)
+        } else {
+            hsl[2].coerceIn(0.26f, maxLumLight)
+        }
+        return Color(ColorUtils.HSLToColor(hsl))
     }
 
     fun clearCache() {
+        paletteMemoryCache.evictAll()
         cacheDir.listFiles()?.forEach { it.delete() }
         noArtMarkerDir.listFiles()?.forEach { it.delete() }
     }

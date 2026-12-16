@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.xanderai.lumaplayer.data.model.AccentPreset
+import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
 import com.xanderai.lumaplayer.data.model.MotionIntensity
 import com.xanderai.lumaplayer.data.model.ThemeMode
@@ -60,7 +61,18 @@ data class LumaEffectsConfig(
     val lightingEffectsEnabled: Boolean = true,
     val visualizerEnabled: Boolean = true,
     val glassBlurLevel: Float = 0.72f,
-    val gestureSensitivity: GestureSensitivity = GestureSensitivity.MEDIUM
+    val gestureSensitivity: GestureSensitivity = GestureSensitivity.MEDIUM,
+    val coverFlowEnabled: Boolean = true,
+    val coverFlowPerspective: Float = 0.78f,
+    val cardScale: Float = 1.0f,
+    val pinchZoomEnabled: Boolean = true,
+    val reactiveBackgroundEnabled: Boolean = true,
+    val dynamicColorsEnabled: Boolean = true,
+    val lyricsAutoScrollEnabled: Boolean = true,
+    val lyricsKaraokeEnabled: Boolean = true,
+    val lyricsFontScale: Float = 1.0f,
+    val videoEffectsEnabled: Boolean = true,
+    val gestureHapticsEnabled: Boolean = true
 ) {
     val effectiveAnimations: Boolean
         get() = animationsEnabled && !reducedMotion && !batterySaverMode
@@ -80,12 +92,36 @@ data class LumaEffectsConfig(
     val effectiveArtworkMotion: Boolean
         get() = artworkAnimationEnabled && !reducedMotion && !batterySaverMode
 
+    val effectiveCoverFlow: Boolean
+        get() = coverFlowEnabled && !batterySaverMode
+
+    val effectivePerspective: Float
+        get() = if (reducedMotion || batterySaverMode) 0.25f else coverFlowPerspective
+
+    val effectiveDynamicColors: Boolean
+        get() = dynamicColorsEnabled && !batterySaverMode
+
+    val effectiveReactiveBg: Boolean
+        get() = reactiveBackgroundEnabled && !batterySaverMode
+
+    val effectiveGestureHaptics: Boolean
+        get() = hapticsEnabled && gestureHapticsEnabled
+
     fun duration(baseMs: Int): Int {
         if (!animationsEnabled || batterySaverMode) return 1
         if (reducedMotion) return (baseMs * 0.35f).toInt().coerceAtLeast(60)
         return (baseMs * motionIntensity.speedMultiplier).toInt().coerceAtLeast(80)
     }
 }
+
+fun defaultDynamicPaletteFor(palette: LumaGlassPalette): DynamicArtworkPalette = DynamicArtworkPalette(
+    primary = palette.accentPrimary,
+    secondary = palette.accentSecondary,
+    accent = palette.accentSecondary,
+    complementary = Color(0xFF9C6BFF),
+    contrast = palette.textPrimary,
+    hasArtwork = false
+)
 
 val LocalLumaPalette = staticCompositionLocalOf {
     buildLumaPalette(
@@ -244,7 +280,18 @@ fun LumaPlayerTheme(
         lightingEffectsEnabled = settings.lightingEffectsEnabled,
         visualizerEnabled = settings.visualizerEnabled,
         glassBlurLevel = settings.glassBlurLevel,
-        gestureSensitivity = settings.gestureSensitivity
+        gestureSensitivity = settings.gestureSensitivity,
+        coverFlowEnabled = settings.coverFlowEnabled,
+        coverFlowPerspective = settings.coverFlowPerspective,
+        cardScale = settings.cardScale,
+        pinchZoomEnabled = settings.pinchZoomEnabled,
+        reactiveBackgroundEnabled = settings.reactiveBackgroundEnabled,
+        dynamicColorsEnabled = settings.dynamicColorsEnabled,
+        lyricsAutoScrollEnabled = settings.lyricsAutoScrollEnabled,
+        lyricsKaraokeEnabled = settings.lyricsKaraokeEnabled,
+        lyricsFontScale = settings.lyricsFontScale,
+        videoEffectsEnabled = settings.videoEffectsEnabled,
+        gestureHapticsEnabled = settings.gestureHapticsEnabled
     )
 
     val palette = buildLumaPalette(

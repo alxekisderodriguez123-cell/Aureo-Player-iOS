@@ -2,6 +2,7 @@ package com.xanderai.lumaplayer.data.model
 
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
 
 enum class MediaKind {
     AUDIO,
@@ -133,9 +134,29 @@ data class Playlist(
 )
 
 @Immutable
+data class LyricWord(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+@Immutable
 data class LyricLine(
     val timeMs: Long,
-    val text: String
+    val text: String,
+    val endTimeMs: Long? = null,
+    val words: List<LyricWord> = emptyList(),
+    val isSynchronized: Boolean = true
+)
+
+@Immutable
+data class DynamicArtworkPalette(
+    val primary: Color,
+    val secondary: Color,
+    val accent: Color,
+    val complementary: Color,
+    val contrast: Color,
+    val hasArtwork: Boolean = false
 )
 
 @Immutable
@@ -188,7 +209,8 @@ data class QueueMediaItem(
     val subtitle: String,
     val durationMs: Long,
     val contentUri: Uri,
-    val artUri: Uri?
+    val artUri: Uri?,
+    val album: String = ""
 )
 
 @Immutable

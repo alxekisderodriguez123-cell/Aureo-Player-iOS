@@ -3,13 +3,16 @@ package com.xanderai.lumaplayer.ui.screens
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachPointerEvent
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -40,16 +44,22 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,9 +73,16 @@ import androidx.media3.ui.PlayerView
 import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
+import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
+import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+
+private enum class VideoHudType { NONE, BRIGHTNESS, VOLUME, SEEK }
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -81,15 +98,75 @@ fun VideoPlayerScreen(
     onVolumeChange: (Float) -> Unit
 ) {
     val palette = LocalLumaPalette.current
+    val effects = LocalLumaEffects.current
+    val haptics = rememberLumaHaptics()
     val context = LocalContext.current
     val activity = context as? Activity
+
     var controlsVisible by remember { mutableStateOf(true) }
     var isLandscape by remember { mutableStateOf(false) }
     var showVolumeSlider by remember { mutableStateOf(false) }
 
+    // Double-tap seek visual overlay state
+    var doubleTapSide by remember { mutableIntStateOf(0) } // -1 = -10s, +1 = +10s
+    var doubleTapCounter by remember { mutableIntStateOf(0) }
+
+    // Interactive HUD state for brightness, volume, horizontal seek
+    var activeHud by remember { mutableStateOf(VideoHudType.NONE) }
+    var hudClearToken by remember { mutableIntStateOf(0) }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0.05f..1f } ?: 0.55f
+        )
+    }
+    var volumeLevel by remember(playbackState.volume) { mutableFloatStateOf(playbackState.volume) }
+    var previewSeekMs by remember { mutableLongStateOf(0L) }
+    var previewDurationMs by remember { mutableLongStateOf(0L) }
+
+    val progress by progressFlow.collectAsState()
+    val latestProgress by rememberUpdatedState(progress)
+    val latestDurationMs by rememberUpdatedState(
+        (progress.durationMs.takeIf { it > 0L } ?: playbackState.durationMs).coerceAtLeast(1L)
+    )
+    val latestVolume by rememberUpdatedState(volumeLevel)
+    val latestBrightness by rememberUpdatedState(brightnessLevel)
+    val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+    val latestOnSeekBy by rememberUpdatedState(onSeekBy)
+    val latestOnVolumeChange by rememberUpdatedState(onVolumeChange)
+    val latestOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
+
     DisposableEffect(Unit) {
+        val originalBrightness = activity?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.screenBrightness = originalBrightness
+                win.attributes = lp
+            }
+        }
+    }
+
+    // Auto-hide controls while video is playing
+    LaunchedEffect(controlsVisible, playbackState.isPlaying, activeHud) {
+        if (controlsVisible && playbackState.isPlaying && activeHud == VideoHudType.NONE) {
+            delay(3600L)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(doubleTapCounter) {
+        if (doubleTapCounter > 0) {
+            delay(650L)
+            doubleTapSide = 0
+        }
+    }
+
+    LaunchedEffect(hudClearToken) {
+        if (hudClearToken > 0) {
+            delay(900L)
+            activeHud = VideoHudType.NONE
         }
     }
 
@@ -97,10 +174,6 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { controlsVisible = !controlsVisible }
     ) {
         if (player != null) {
             AndroidView(
@@ -122,6 +195,198 @@ fun VideoPlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        // Video Gesture Surface (underneath top bar & bottom controls so Sliders/Buttons never conflict)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(effects.videoEffectsEnabled, effects.gestureSensitivity) {
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = { offset ->
+                            if (!effects.videoEffectsEnabled) {
+                                latestOnTogglePlayPause()
+                                return@detectTapGestures
+                            }
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                offset.x < w * 0.42f -> {
+                                    if (effects.effectiveGestureHaptics) haptics.impact() else haptics.tick()
+                                    latestOnSeekBy(-10_000L)
+                                    doubleTapSide = -1
+                                    doubleTapCounter++
+                                }
+                                offset.x > w * 0.58f -> {
+                                    if (effects.effectiveGestureHaptics) haptics.impact() else haptics.tick()
+                                    latestOnSeekBy(10_000L)
+                                    doubleTapSide = 1
+                                    doubleTapCounter++
+                                }
+                                else -> {
+                                    haptics.tick()
+                                    latestOnTogglePlayPause()
+                                }
+                            }
+                        }
+                    )
+                }
+                .then(
+                    if (effects.videoEffectsEnabled) {
+                        Modifier.pointerInput(effects.gestureSensitivity) {
+                            awaitEachPointerEventScope {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val touchSlop = viewConfiguration.touchSlop
+                                val startX = down.position.x
+                                val isLeftHalf = startX < size.width / 2f
+                                val sens = effects.gestureSensitivity.multiplier
+
+                                var accumX = 0f
+                                var accumY = 0f
+                                var lockedAxis = 0 // 0=undecided, 1=horizontal scrub, 2=vertical brightness/vol
+                                var prevPos = down.position
+                                val basePosMs = latestProgress.positionMs
+                                val totalMs = latestDurationMs
+                                val baseBrightness = latestBrightness
+                                val baseVolume = latestVolume
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (lockedAxis == 1) {
+                                            latestOnSeekTo(previewSeekMs)
+                                        }
+                                        if (lockedAxis != 0) {
+                                            hudClearToken++
+                                        }
+                                        break
+                                    }
+
+                                    val delta = change.position - prevPos
+                                    prevPos = change.position
+                                    accumX += delta.x
+                                    accumY += delta.y
+
+                                    if (lockedAxis == 0) {
+                                        if (abs(accumX) > touchSlop && abs(accumX) > abs(accumY) * 1.2f) {
+                                            lockedAxis = 1
+                                            previewDurationMs = totalMs
+                                            previewSeekMs = basePosMs
+                                            activeHud = VideoHudType.SEEK
+                                        } else if (abs(accumY) > touchSlop && abs(accumY) > abs(accumX) * 1.2f) {
+                                            lockedAxis = 2
+                                            activeHud = if (isLeftHalf) VideoHudType.BRIGHTNESS else VideoHudType.VOLUME
+                                        }
+                                    }
+
+                                    if (lockedAxis == 1) {
+                                        change.consume()
+                                        val maxJumpMs = (totalMs * 0.45f).coerceAtLeast(30_000f).coerceAtMost(180_000f)
+                                        val frac = (accumX / size.width.toFloat().coerceAtLeast(1f)) * sens
+                                        previewSeekMs = (basePosMs + (frac * maxJumpMs).toLong()).coerceIn(0L, totalMs)
+                                    } else if (lockedAxis == 2) {
+                                        change.consume()
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                        val deltaRatio = (-accumY / (h * 0.65f)) * sens
+                                        if (isLeftHalf) {
+                                            val nextBright = (baseBrightness + deltaRatio).coerceIn(0.05f, 1f)
+                                            brightnessLevel = nextBright
+                                            activity?.window?.let { win ->
+                                                val lp = win.attributes
+                                                lp.screenBrightness = nextBright
+                                                win.attributes = lp
+                                            }
+                                        } else {
+                                            val nextVol = (baseVolume + deltaRatio).coerceIn(0f, 1f)
+                                            volumeLevel = nextVol
+                                            latestOnVolumeChange(nextVol)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else Modifier
+                )
+        )
+
+        // Double-Tap -10s / +10s Visual Feedback
+        AnimatedVisibility(
+            visible = doubleTapSide != 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(if (doubleTapSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 36.dp)
+        ) {
+            LiquidGlassCard(cornerRadius = 24.dp, strong = true, tier = LumaGlassTier.MODAL) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (doubleTapSide < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = if (doubleTapSide < 0) "-10 s" else "+10 s",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Brightness / Volume / Scrubbing HUD Pill
+        AnimatedVisibility(
+            visible = activeHud != VideoHudType.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 74.dp)
+        ) {
+            LiquidGlassCard(cornerRadius = 20.dp, strong = true, tier = LumaGlassTier.MODAL) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (activeHud) {
+                        VideoHudType.BRIGHTNESS -> {
+                            Icon(Icons.Rounded.BrightnessHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Brillo ${(brightnessLevel * 100).toInt()}%",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        VideoHudType.VOLUME -> {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Volumen ${(volumeLevel * 100).toInt()}%",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        VideoHudType.SEEK -> {
+                            Text(
+                                text = "${formatDuration(previewSeekMs)} / ${formatDuration(previewDurationMs)}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        VideoHudType.NONE -> Unit
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(

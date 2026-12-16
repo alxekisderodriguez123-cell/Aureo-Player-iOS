@@ -68,24 +68,26 @@ class PlaybackController(
                 resumeOnStart = settings.resumePlaybackOnStart
             }
         }
-        // Keep queue/current artwork URI in sync as background ID3 extraction completes
+        // Keep queue/current artwork URI and non-playing Media3 items in sync as background ID3 extraction completes
         scope.launch {
             repository.audioTracks.collect { tracks ->
                 if (tracks.isEmpty()) return@collect
                 val currentSnapshot = _uiState.value
                 if (currentSnapshot.queue.isEmpty() && currentSnapshot.currentMediaId == null) return@collect
                 val trackMap = tracks.associateBy { it.id }
+                var changedQueueForController: List<QueueMediaItem>? = null
                 _uiState.update { state ->
                     var changed = false
                     val updatedQueue = state.queue.map { q ->
                         if (q.kind == MediaKind.AUDIO) {
                             val t = trackMap[q.mediaId]
-                            if (t != null && (t.albumArtUri != q.artUri || t.title != q.title || t.artist != q.subtitle)) {
+                            if (t != null && (t.albumArtUri != q.artUri || t.title != q.title || t.artist != q.subtitle || t.album != q.album)) {
                                 changed = true
-                                q.copy(artUri = t.albumArtUri, title = t.title, subtitle = t.artist)
+                                q.copy(artUri = t.albumArtUri, title = t.title, subtitle = t.artist, album = t.album)
                             } else q
                         } else q
                     }
+                    if (changed) changedQueueForController = updatedQueue
                     val currentT = state.currentMediaId?.let { trackMap[it] }
                     val newArt = if (state.currentKind == MediaKind.AUDIO && currentT != null) currentT.albumArtUri else state.currentArtUri
                     val newTitle = if (state.currentKind == MediaKind.AUDIO && currentT != null) currentT.title else state.currentTitle
@@ -99,6 +101,19 @@ class PlaybackController(
                             currentTitle = newTitle,
                             currentSubtitle = newSub
                         )
+                    }
+                }
+                val controller = mediaController
+                val syncedList = changedQueueForController
+                if (controller != null && syncedList != null) {
+                    val activeIdx = controller.currentMediaItemIndex
+                    syncedList.forEachIndexed { idx, qItem ->
+                        if (idx != activeIdx && idx in 0 until controller.mediaItemCount) {
+                            val existingArt = controller.getMediaItemAt(idx).mediaMetadata.artworkUri
+                            if (existingArt != qItem.artUri) {
+                                controller.replaceMediaItem(idx, qItem.toMediaItem())
+                            }
+                        }
                     }
                 }
             }
@@ -575,7 +590,8 @@ class PlaybackController(
         subtitle = artist,
         durationMs = durationMs,
         contentUri = contentUri,
-        artUri = albumArtUri
+        artUri = albumArtUri,
+        album = album
     )
 
     private fun VideoItem.toQueueItem(): QueueMediaItem = QueueMediaItem(
@@ -585,14 +601,18 @@ class PlaybackController(
         subtitle = "$folderName · Vídeo",
         durationMs = durationMs,
         contentUri = contentUri,
-        artUri = contentUri
+        artUri = contentUri,
+        album = folderName
     )
 
     private fun QueueMediaItem.toMediaItem(): MediaItem {
         val extras = Bundle().apply { putString("kind", kind.name) }
         val meta = MediaMetadata.Builder()
             .setTitle(title)
+            .setDisplayTitle(title)
             .setArtist(subtitle)
+            .setSubtitle(subtitle)
+            .setAlbumTitle(album.takeIf { it.isNotBlank() })
             .setArtworkUri(artUri)
             .setExtras(extras)
             .build()

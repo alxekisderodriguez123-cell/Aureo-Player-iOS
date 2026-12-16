@@ -44,6 +44,22 @@ data class AppSettings(
     val lightingEffectsEnabled: Boolean = true,
     val visualizerEnabled: Boolean = true,
     val gestureSensitivity: GestureSensitivity = GestureSensitivity.MEDIUM,
+    val coverFlowEnabled: Boolean = true,
+    val coverFlowPerspective: Float = 0.78f,
+    val cardScale: Float = 1.0f,
+    val pinchZoomEnabled: Boolean = true,
+    val songsZoomLevel: Int = 1,
+    val albumsZoomColumns: Int = 2,
+    val artistsZoomColumns: Int = 2,
+    val videosZoomColumns: Int = 2,
+    val playlistsZoomColumns: Int = 1,
+    val reactiveBackgroundEnabled: Boolean = true,
+    val dynamicColorsEnabled: Boolean = true,
+    val lyricsAutoScrollEnabled: Boolean = true,
+    val lyricsKaraokeEnabled: Boolean = true,
+    val lyricsFontScale: Float = 1.0f,
+    val videoEffectsEnabled: Boolean = true,
+    val gestureHapticsEnabled: Boolean = true,
     val backgroundPlayback: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val visualizerMode: VisualizerMode = VisualizerMode.SPECTRUM,
@@ -86,6 +102,23 @@ class LumaPreferences(private val context: Context) {
         val LIGHTING_EFFECTS_ENABLED = booleanPreferencesKey("lighting_effects_enabled")
         val VISUALIZER_ENABLED = booleanPreferencesKey("visualizer_enabled")
         val GESTURE_SENSITIVITY = stringPreferencesKey("gesture_sensitivity")
+
+        val COVER_FLOW_ENABLED = booleanPreferencesKey("cover_flow_enabled")
+        val COVER_FLOW_PERSPECTIVE = floatPreferencesKey("cover_flow_perspective")
+        val CARD_SCALE = floatPreferencesKey("card_scale")
+        val PINCH_ZOOM_ENABLED = booleanPreferencesKey("pinch_zoom_enabled")
+        val SONGS_ZOOM_LEVEL = intPreferencesKey("songs_zoom_level")
+        val ALBUMS_ZOOM_COLUMNS = intPreferencesKey("albums_zoom_columns")
+        val ARTISTS_ZOOM_COLUMNS = intPreferencesKey("artists_zoom_columns")
+        val VIDEOS_ZOOM_COLUMNS = intPreferencesKey("videos_zoom_columns")
+        val PLAYLISTS_ZOOM_COLUMNS = intPreferencesKey("playlists_zoom_columns")
+        val REACTIVE_BG_ENABLED = booleanPreferencesKey("reactive_bg_enabled")
+        val DYNAMIC_COLORS_ENABLED = booleanPreferencesKey("dynamic_colors_enabled")
+        val LYRICS_AUTO_SCROLL = booleanPreferencesKey("lyrics_auto_scroll")
+        val LYRICS_KARAOKE = booleanPreferencesKey("lyrics_karaoke")
+        val LYRICS_FONT_SCALE = floatPreferencesKey("lyrics_font_scale")
+        val VIDEO_EFFECTS_ENABLED = booleanPreferencesKey("video_effects_enabled")
+        val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
 
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
@@ -137,6 +170,22 @@ class LumaPreferences(private val context: Context) {
             gestureSensitivity = runCatching {
                 GestureSensitivity.valueOf(prefs[Keys.GESTURE_SENSITIVITY] ?: GestureSensitivity.MEDIUM.name)
             }.getOrDefault(GestureSensitivity.MEDIUM),
+            coverFlowEnabled = prefs[Keys.COVER_FLOW_ENABLED] ?: true,
+            coverFlowPerspective = (prefs[Keys.COVER_FLOW_PERSPECTIVE] ?: 0.78f).coerceIn(0f, 1f),
+            cardScale = (prefs[Keys.CARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.18f),
+            pinchZoomEnabled = prefs[Keys.PINCH_ZOOM_ENABLED] ?: true,
+            songsZoomLevel = (prefs[Keys.SONGS_ZOOM_LEVEL] ?: 1).coerceIn(0, 2),
+            albumsZoomColumns = (prefs[Keys.ALBUMS_ZOOM_COLUMNS] ?: 2).coerceIn(1, 4),
+            artistsZoomColumns = (prefs[Keys.ARTISTS_ZOOM_COLUMNS] ?: 2).coerceIn(1, 4),
+            videosZoomColumns = (prefs[Keys.VIDEOS_ZOOM_COLUMNS] ?: 2).coerceIn(1, 3),
+            playlistsZoomColumns = (prefs[Keys.PLAYLISTS_ZOOM_COLUMNS] ?: 1).coerceIn(1, 2),
+            reactiveBackgroundEnabled = prefs[Keys.REACTIVE_BG_ENABLED] ?: true,
+            dynamicColorsEnabled = prefs[Keys.DYNAMIC_COLORS_ENABLED] ?: true,
+            lyricsAutoScrollEnabled = prefs[Keys.LYRICS_AUTO_SCROLL] ?: true,
+            lyricsKaraokeEnabled = prefs[Keys.LYRICS_KARAOKE] ?: true,
+            lyricsFontScale = (prefs[Keys.LYRICS_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.35f),
+            videoEffectsEnabled = prefs[Keys.VIDEO_EFFECTS_ENABLED] ?: true,
+            gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
             backgroundPlayback = prefs[Keys.BACKGROUND_PLAYBACK] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             visualizerMode = runCatching {
@@ -254,6 +303,70 @@ class LumaPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.GESTURE_SENSITIVITY] = sensitivity.name }
     }
 
+    suspend fun setCoverFlowEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.COVER_FLOW_ENABLED] = enabled }
+    }
+
+    suspend fun setCoverFlowPerspective(value: Float) {
+        context.dataStore.edit { it[Keys.COVER_FLOW_PERSPECTIVE] = value.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setCardScale(value: Float) {
+        context.dataStore.edit { it[Keys.CARD_SCALE] = value.coerceIn(0.85f, 1.18f) }
+    }
+
+    suspend fun setPinchZoomEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PINCH_ZOOM_ENABLED] = enabled }
+    }
+
+    suspend fun setSongsZoomLevel(level: Int) {
+        context.dataStore.edit { it[Keys.SONGS_ZOOM_LEVEL] = level.coerceIn(0, 2) }
+    }
+
+    suspend fun setAlbumsZoomColumns(columns: Int) {
+        context.dataStore.edit { it[Keys.ALBUMS_ZOOM_COLUMNS] = columns.coerceIn(1, 4) }
+    }
+
+    suspend fun setArtistsZoomColumns(columns: Int) {
+        context.dataStore.edit { it[Keys.ARTISTS_ZOOM_COLUMNS] = columns.coerceIn(1, 4) }
+    }
+
+    suspend fun setVideosZoomColumns(columns: Int) {
+        context.dataStore.edit { it[Keys.VIDEOS_ZOOM_COLUMNS] = columns.coerceIn(1, 3) }
+    }
+
+    suspend fun setPlaylistsZoomColumns(columns: Int) {
+        context.dataStore.edit { it[Keys.PLAYLISTS_ZOOM_COLUMNS] = columns.coerceIn(1, 2) }
+    }
+
+    suspend fun setReactiveBackgroundEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REACTIVE_BG_ENABLED] = enabled }
+    }
+
+    suspend fun setDynamicColorsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DYNAMIC_COLORS_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsAutoScrollEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LYRICS_AUTO_SCROLL] = enabled }
+    }
+
+    suspend fun setLyricsKaraokeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LYRICS_KARAOKE] = enabled }
+    }
+
+    suspend fun setLyricsFontScale(value: Float) {
+        context.dataStore.edit { it[Keys.LYRICS_FONT_SCALE] = value.coerceIn(0.85f, 1.35f) }
+    }
+
+    suspend fun setVideoEffectsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VIDEO_EFFECTS_ENABLED] = enabled }
+    }
+
+    suspend fun setGestureHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.GESTURE_HAPTICS_ENABLED] = enabled }
+    }
+
     suspend fun restoreDefaultAppearance() {
         context.dataStore.edit {
             it[Keys.THEME_MODE] = ThemeMode.DARK.name
@@ -274,6 +387,17 @@ class LumaPreferences(private val context: Context) {
             it[Keys.LIGHTING_EFFECTS_ENABLED] = true
             it[Keys.VISUALIZER_ENABLED] = true
             it[Keys.GESTURE_SENSITIVITY] = GestureSensitivity.MEDIUM.name
+            it[Keys.COVER_FLOW_ENABLED] = true
+            it[Keys.COVER_FLOW_PERSPECTIVE] = 0.78f
+            it[Keys.CARD_SCALE] = 1.0f
+            it[Keys.PINCH_ZOOM_ENABLED] = true
+            it[Keys.REACTIVE_BG_ENABLED] = true
+            it[Keys.DYNAMIC_COLORS_ENABLED] = true
+            it[Keys.LYRICS_AUTO_SCROLL] = true
+            it[Keys.LYRICS_KARAOKE] = true
+            it[Keys.LYRICS_FONT_SCALE] = 1.0f
+            it[Keys.VIDEO_EFFECTS_ENABLED] = true
+            it[Keys.GESTURE_HAPTICS_ENABLED] = true
         }
     }
 

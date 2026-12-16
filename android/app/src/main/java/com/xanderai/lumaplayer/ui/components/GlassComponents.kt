@@ -927,15 +927,77 @@ fun LiquidGlassBottomNav(
 }
 
 @Composable
+fun MiniEqualizerIndicator(
+    isPlaying: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val effects = LocalLumaEffects.current
+    val transition = rememberInfiniteTransition(label = "mini_eq")
+    val bar0 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq0"
+    )
+    val bar1 by transition.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(510, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(370, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.78f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
+        label = "eq3"
+    )
+
+    Canvas(modifier = modifier.size(width = 18.dp, height = 16.dp)) {
+        val bars = if (isPlaying && effects.effectiveAnimations) {
+            floatArrayOf(bar0, bar1, bar2, bar3)
+        } else if (isPlaying) {
+            floatArrayOf(0.55f, 0.95f, 0.7f, 0.45f)
+        } else {
+            floatArrayOf(0.30f, 0.50f, 0.38f, 0.28f)
+        }
+        val count = bars.size
+        val barW = (size.width / count) * 0.58f
+        val gap = (size.width / count) * 0.42f
+        for (i in 0 until count) {
+            val h = (size.height * bars[i]).coerceAtLeast(3f)
+            val x = i * (barW + gap) + gap / 2f
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(x, size.height - h),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
+    }
+}
+
+@Composable
 fun AudioVisualizerCanvas(
     frame: AudioVisualizerFrame,
     mode: VisualizerMode,
     isPlaying: Boolean,
+    dynamicColors: List<Color>? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLumaPalette.current
     val wavePath = remember { Path() }
     val waveGlowPath = remember { Path() }
+
+    val colorA = dynamicColors?.getOrNull(0) ?: palette.accentSecondary
+    val colorB = dynamicColors?.getOrNull(1) ?: palette.accentPrimary
+    val colorC = dynamicColors?.getOrNull(2) ?: Color(0xFF9C6BFF)
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -953,7 +1015,12 @@ fun AudioVisualizerCanvas(
                     val amp = if (isPlaying) bands[i].coerceAtLeast(0.05f) else 0.04f
                     val barH = amp * h * 0.84f
                     val x = i * (barW + gap) + gap / 2f
-                    val color = lerpColor(palette.accentSecondary, Color(0xFF9C6BFF), i.toFloat() / count)
+                    val frac = i.toFloat() / count
+                    val color = if (frac < 0.5f) {
+                        lerpColor(colorA, colorB, frac * 2f)
+                    } else {
+                        lerpColor(colorB, colorC, (frac - 0.5f) * 2f)
+                    }
                     drawRoundRect(
                         color = color,
                         topLeft = Offset(x, centerY - barH / 2f),
@@ -975,7 +1042,7 @@ fun AudioVisualizerCanvas(
                     val topY = h - barH
                     drawRoundRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(palette.accentSecondary, palette.accentPrimary)
+                            colors = listOf(colorA, colorB)
                         ),
                         topLeft = Offset(x, topY),
                         size = Size(barW, barH),
@@ -1005,7 +1072,7 @@ fun AudioVisualizerCanvas(
                 drawPath(
                     path = wavePath,
                     brush = Brush.horizontalGradient(
-                        listOf(palette.accentSecondary, palette.accentPrimary, Color(0xFF9C6BFF))
+                        listOf(colorA, colorB, colorC)
                     ),
                     style = Stroke(width = 4f, cap = StrokeCap.Round)
                 )
@@ -1015,12 +1082,12 @@ fun AudioVisualizerCanvas(
                 val cx = w / 2f
                 val cy = h / 2f
                 val baseRadius = minOf(w, h) * 0.28f
-                val pulse = if (isPlaying) frame.energy * 6f else 0f
+                val pulse = if (isPlaying) (frame.bassEnergy * 5f + frame.energy * 3f) else 0f
                 drawCircle(
-                    color = palette.glassHighlightBorder.copy(alpha = 0.45f),
+                    color = colorA.copy(alpha = 0.45f),
                     radius = baseRadius + pulse,
                     center = Offset(cx, cy),
-                    style = Stroke(width = 2f)
+                    style = Stroke(width = 2.2f)
                 )
                 val count = bands.size
                 for (i in 0 until count) {
@@ -1032,7 +1099,7 @@ fun AudioVisualizerCanvas(
                     val endX = cx + ((baseRadius + pulse + len) * cos(angle)).toFloat()
                     val endY = cy + ((baseRadius + pulse + len) * sin(angle)).toFloat()
                     drawLine(
-                        color = lerpColor(palette.accentSecondary, Color(0xFF9C6BFF), i.toFloat() / count),
+                        color = lerpColor(colorA, colorC, i.toFloat() / count),
                         start = Offset(startX, startY),
                         end = Offset(endX, endY),
                         strokeWidth = 5f,
@@ -1042,14 +1109,13 @@ fun AudioVisualizerCanvas(
             }
 
             VisualizerMode.ANIMATED_WAVES -> {
-                // Multi-layered harmonic ribbons driven strictly by real audio low/mid/high spectrum bands
                 val midY = h * 0.54f
                 val points = 40
                 val stepX = w / (points - 1).coerceAtLeast(1)
                 val layers = listOf(
-                    Triple(0, palette.accentSecondary.copy(alpha = 0.92f), 4.5f),
-                    Triple(10, palette.accentPrimary.copy(alpha = 0.72f), 3.2f),
-                    Triple(20, Color(0xFF9C6BFF).copy(alpha = 0.58f), 2.4f)
+                    Triple(0, colorA.copy(alpha = 0.92f), 4.5f),
+                    Triple(10, colorB.copy(alpha = 0.72f), 3.2f),
+                    Triple(20, colorC.copy(alpha = 0.58f), 2.4f)
                 )
                 layers.forEach { (bandOffset, strokeColor, strokeW) ->
                     waveGlowPath.reset()
@@ -1059,7 +1125,7 @@ fun AudioVisualizerCanvas(
                         val bandAmp = if (isPlaying) bands[bandIdx] else 0.02f
                         val waveSample = if (isPlaying) wave[(i * wave.size / points).coerceIn(0, wave.lastIndex)] else 0f
                         val envelope = sin(t * PI).toFloat()
-                        val displacement = (bandAmp * 0.7f + waveSample * 0.35f) * h * 0.44f * envelope
+                        val displacement = (bandAmp * 0.72f + waveSample * 0.35f) * h * 0.44f * envelope
                         val y = midY + sin(t * PI * (3 + bandOffset * 0.1f)).toFloat() * displacement
                         val x = i * stepX
                         if (i == 0) waveGlowPath.moveTo(x, y) else waveGlowPath.lineTo(x, y)

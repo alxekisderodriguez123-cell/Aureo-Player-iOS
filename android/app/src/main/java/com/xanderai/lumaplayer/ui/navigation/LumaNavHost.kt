@@ -46,6 +46,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.xanderai.lumaplayer.LumaApplication
+import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.LyricLine
 import com.xanderai.lumaplayer.data.model.MediaKind
@@ -68,6 +69,8 @@ import com.xanderai.lumaplayer.ui.screens.VideoLibraryScreen
 import com.xanderai.lumaplayer.ui.screens.VideoPlayerScreen
 import com.xanderai.lumaplayer.ui.theme.LocalLumaContentLayer
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
+import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import com.xanderai.lumaplayer.ui.theme.defaultDynamicPaletteFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -113,9 +116,13 @@ fun LumaNavHost(
     val duplicates by app.repository.duplicatesFlow.collectAsState(initial = emptyList())
     val excludedPaths by app.repository.excludedPathsFlow.collectAsState(initial = emptyList())
 
+    val palette = LocalLumaPalette.current
+    val effects = LocalLumaEffects.current
+    val fallbackDynamic = remember(palette) { defaultDynamicPaletteFor(palette) }
+
     var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
     var currentLyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
-    var ambientColors by remember { mutableStateOf<Pair<Color, Color>?>(null) }
+    var dynamicPalette by remember { mutableStateOf(fallbackDynamic) }
 
     LaunchedEffect(playbackState.currentMediaId, tracks) {
         val currentTrack = tracks.find { it.id == playbackState.currentMediaId }
@@ -124,15 +131,33 @@ fun LumaNavHost(
         } else emptyList()
     }
 
-    LaunchedEffect(playbackState.currentArtUri) {
-        ambientColors = app.artworkCacheManager.extractAmbientColors(playbackState.currentArtUri)
+    LaunchedEffect(
+        playbackState.currentArtUri,
+        palette.isDark,
+        settings.dynamicColorsEnabled,
+        effects.batterySaverMode
+    ) {
+        dynamicPalette = if (settings.dynamicColorsEnabled && !effects.batterySaverMode) {
+            app.artworkCacheManager.extractDynamicPalette(
+                artUri = playbackState.currentArtUri,
+                isDark = palette.isDark
+            ) ?: fallbackDynamic
+        } else {
+            fallbackDynamic
+        }
+    }
+
+    val ambientColors: Pair<Color, Color>? = remember(dynamicPalette) {
+        if (dynamicPalette.hasArtwork) dynamicPalette.primary to dynamicPalette.secondary else null
+    }
+    val activeAccentColor: Color? = remember(effects.effectiveDynamicColors, dynamicPalette) {
+        if (effects.effectiveDynamicColors && dynamicPalette.hasArtwork) dynamicPalette.secondary else null
     }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: "splash"
 
     val showChrome = currentRoute in MAIN_TAB_ROUTES
-    val effects = LocalLumaEffects.current
     val contentLayer = rememberGraphicsLayer()
     val recordChromeLayer = showChrome && effects.effectiveBlurLevel > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -235,6 +260,7 @@ fun LumaNavHost(
                                 playbackState = playbackState,
                                 tracks = tracks,
                                 recentTracks = recentTracks,
+                                albums = albums,
                                 videos = videos,
                                 playlists = playlists,
                                 favoriteCount = favoriteIds.size,
@@ -301,6 +327,14 @@ fun LumaNavHost(
                             favoriteIds = favoriteIds,
                             playlists = playlists,
                             currentPlayingId = playbackState.currentMediaId,
+                            isPlayingNow = playbackState.isPlaying,
+                            activeAccentColor = activeAccentColor,
+                            songsZoomLevel = settings.songsZoomLevel,
+                            albumsZoomColumns = settings.albumsZoomColumns,
+                            artistsZoomColumns = settings.artistsZoomColumns,
+                            onChangeSongsZoom = { v -> scope.launch { app.preferences.setSongsZoomLevel(v) } },
+                            onChangeAlbumsZoom = { v -> scope.launch { app.preferences.setAlbumsZoomColumns(v) } },
+                            onChangeArtistsZoom = { v -> scope.launch { app.preferences.setArtistsZoomColumns(v) } },
                             isScanning = isScanning,
                             permissionState = permissionState,
                             onRequestPermission = onRequestPermission,
@@ -331,6 +365,14 @@ fun LumaNavHost(
                             favoriteIds = favoriteIds,
                             playlists = playlists,
                             currentPlayingId = playbackState.currentMediaId,
+                            isPlayingNow = playbackState.isPlaying,
+                            activeAccentColor = activeAccentColor,
+                            songsZoomLevel = settings.songsZoomLevel,
+                            albumsZoomColumns = settings.albumsZoomColumns,
+                            artistsZoomColumns = settings.artistsZoomColumns,
+                            onChangeSongsZoom = { v -> scope.launch { app.preferences.setSongsZoomLevel(v) } },
+                            onChangeAlbumsZoom = { v -> scope.launch { app.preferences.setAlbumsZoomColumns(v) } },
+                            onChangeArtistsZoom = { v -> scope.launch { app.preferences.setArtistsZoomColumns(v) } },
                             isScanning = isScanning,
                             permissionState = permissionState,
                             onRequestPermission = onRequestPermission,
@@ -359,6 +401,8 @@ fun LumaNavHost(
                             videos = videos,
                             isScanning = isScanning,
                             permissionState = permissionState,
+                            videosZoomColumns = settings.videosZoomColumns,
+                            onChangeVideosZoom = { v -> scope.launch { app.preferences.setVideosZoomColumns(v) } },
                             onRequestPermission = onRequestPermission,
                             onOpenAppSettings = onOpenAppSettings,
                             onRefresh = { scope.launch { app.repository.refreshLibrary() } },
@@ -374,6 +418,11 @@ fun LumaNavHost(
                             playlists = playlists,
                             allTracks = tracks,
                             selectedPlaylistId = selectedPlaylistId,
+                            currentPlayingId = playbackState.currentMediaId,
+                            isPlayingNow = playbackState.isPlaying,
+                            activeAccentColor = activeAccentColor,
+                            playlistsZoomColumns = settings.playlistsZoomColumns,
+                            onChangePlaylistsZoom = { v -> scope.launch { app.preferences.setPlaylistsZoomColumns(v) } },
                             onSelectPlaylist = { selectedPlaylistId = it },
                             onCreatePlaylist = { name -> scope.launch { app.repository.createPlaylist(name) } },
                             onRenamePlaylist = { id, name -> scope.launch { app.repository.renamePlaylist(id, name) } },
@@ -442,6 +491,17 @@ fun LumaNavHost(
                             onSetLightingEffectsEnabled = { v -> scope.launch { app.preferences.setLightingEffectsEnabled(v) } },
                             onSetVisualizerEnabled = { v -> scope.launch { app.preferences.setVisualizerEnabled(v) } },
                             onSetGestureSensitivity = { s -> scope.launch { app.preferences.setGestureSensitivity(s) } },
+                            onSetCoverFlowEnabled = { v -> scope.launch { app.preferences.setCoverFlowEnabled(v) } },
+                            onSetCoverFlowPerspective = { v -> scope.launch { app.preferences.setCoverFlowPerspective(v) } },
+                            onSetCardScale = { v -> scope.launch { app.preferences.setCardScale(v) } },
+                            onSetPinchZoomEnabled = { v -> scope.launch { app.preferences.setPinchZoomEnabled(v) } },
+                            onSetReactiveBackgroundEnabled = { v -> scope.launch { app.preferences.setReactiveBackgroundEnabled(v) } },
+                            onSetDynamicColorsEnabled = { v -> scope.launch { app.preferences.setDynamicColorsEnabled(v) } },
+                            onSetLyricsAutoScrollEnabled = { v -> scope.launch { app.preferences.setLyricsAutoScrollEnabled(v) } },
+                            onSetLyricsKaraokeEnabled = { v -> scope.launch { app.preferences.setLyricsKaraokeEnabled(v) } },
+                            onSetLyricsFontScale = { v -> scope.launch { app.preferences.setLyricsFontScale(v) } },
+                            onSetVideoEffectsEnabled = { v -> scope.launch { app.preferences.setVideoEffectsEnabled(v) } },
+                            onSetGestureHapticsEnabled = { v -> scope.launch { app.preferences.setGestureHapticsEnabled(v) } },
                             onRestoreDefaultAppearance = {
                                 scope.launch { app.preferences.restoreDefaultAppearance() }
                             },
@@ -483,8 +543,9 @@ fun LumaNavHost(
                             else slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(dur))
                         }
                     ) {
-                        DisposableEffect(effects.effectiveVisualizer) {
-                            app.audioSpectrumSink.visualizerActive = effects.effectiveVisualizer
+                        val needSpectrum = effects.effectiveVisualizer || effects.effectiveReactiveBg
+                        DisposableEffect(needSpectrum) {
+                            app.audioSpectrumSink.visualizerActive = needSpectrum
                             onDispose {
                                 app.audioSpectrumSink.visualizerActive = false
                             }
@@ -497,6 +558,11 @@ fun LumaNavHost(
                             isFavorite = playbackState.currentMediaId?.let { favoriteIds.contains(it) } == true,
                             lyrics = currentLyrics,
                             ambientColors = ambientColors,
+                            dynamicPalette = dynamicPalette,
+                            lyricsAutoScroll = settings.lyricsAutoScrollEnabled,
+                            lyricsKaraoke = settings.lyricsKaraokeEnabled,
+                            lyricsFontScale = settings.lyricsFontScale,
+                            onToggleLyricsAutoScroll = { v -> scope.launch { app.preferences.setLyricsAutoScrollEnabled(v) } },
                             onCollapse = { navController.popBackStack() },
                             onTogglePlayPause = { app.playbackController.togglePlayPause() },
                             onNext = { app.playbackController.seekNext() },
@@ -539,11 +605,17 @@ fun LumaNavHost(
                     composable("queue") {
                         QueueScreen(
                             playbackState = playbackState,
+                            activeAccentColor = activeAccentColor,
                             onBack = { navController.popBackStack() },
                             onJumpToIndex = { app.playbackController.jumpToQueueIndex(it) },
                             onMoveItem = { from, to -> app.playbackController.moveQueueItem(from, to) },
                             onRemoveItem = { app.playbackController.removeQueueItem(it) },
-                            onClearQueue = { app.playbackController.clearQueue() }
+                            onClearQueue = { app.playbackController.clearQueue() },
+                            onSaveQueueAsPlaylist = { name ->
+                                scope.launch {
+                                    app.repository.createPlaylistFromQueue(name, playbackState.queue)
+                                }
+                            }
                         )
                     }
 

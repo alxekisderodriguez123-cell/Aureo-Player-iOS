@@ -19,12 +19,18 @@ import kotlin.math.sqrt
 data class AudioVisualizerFrame(
     val spectrumBands: FloatArray = FloatArray(32) { 0f },
     val waveformSamples: FloatArray = FloatArray(64) { 0f },
-    val energy: Float = 0f
+    val energy: Float = 0f,
+    val bassEnergy: Float = 0f,
+    val midEnergy: Float = 0f,
+    val trebleEnergy: Float = 0f
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AudioVisualizerFrame) return false
         return energy == other.energy &&
+            bassEnergy == other.bassEnergy &&
+            midEnergy == other.midEnergy &&
+            trebleEnergy == other.trebleEnergy &&
             spectrumBands.contentEquals(other.spectrumBands) &&
             waveformSamples.contentEquals(other.waveformSamples)
     }
@@ -33,6 +39,9 @@ data class AudioVisualizerFrame(
         var result = spectrumBands.contentHashCode()
         result = 31 * result + waveformSamples.contentHashCode()
         result = 31 * result + energy.hashCode()
+        result = 31 * result + bassEnergy.hashCode()
+        result = 31 * result + midEnergy.hashCode()
+        result = 31 * result + trebleEnergy.hashCode()
         return result
     }
 }
@@ -131,6 +140,9 @@ class AudioSpectrumSink : TeeAudioProcessor.AudioBufferSink {
         val bandCount = 32
         val halfBins = fftSize / 2
         val bands = FloatArray(bandCount)
+        var bassSum = 0f
+        var midSum = 0f
+        var trebleSum = 0f
         for (b in 0 until bandCount) {
             // Logarithmic bin grouping for natural musical spectrum
             val lowRatio = b.toFloat() / bandCount
@@ -151,13 +163,22 @@ class AudioSpectrumSink : TeeAudioProcessor.AudioBufferSink {
             val smoothed = if (target > prev) prev * 0.35f + target * 0.65f else prev * 0.72f + target * 0.28f
             smoothedBands[b] = smoothed
             bands[b] = smoothed
+
+            when {
+                b < 7 -> bassSum += smoothed
+                b < 20 -> midSum += smoothed
+                else -> trebleSum += smoothed
+            }
         }
 
         val rms = sqrt(sumSq / sampleIndex).coerceIn(0f, 1f)
         _visualizerFrame.value = AudioVisualizerFrame(
             spectrumBands = bands,
             waveformSamples = waveOut,
-            energy = rms
+            energy = rms,
+            bassEnergy = (bassSum / 7f).coerceIn(0f, 1f),
+            midEnergy = (midSum / 13f).coerceIn(0f, 1f),
+            trebleEnergy = (trebleSum / 12f).coerceIn(0f, 1f)
         )
     }
 

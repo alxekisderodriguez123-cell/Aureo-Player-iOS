@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
@@ -40,15 +41,21 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VideoSettings
+import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -122,6 +129,17 @@ fun SettingsScreen(
     onSetLightingEffectsEnabled: (Boolean) -> Unit,
     onSetVisualizerEnabled: (Boolean) -> Unit,
     onSetGestureSensitivity: (GestureSensitivity) -> Unit,
+    onSetCoverFlowEnabled: (Boolean) -> Unit = {},
+    onSetCoverFlowPerspective: (Float) -> Unit = {},
+    onSetCardScale: (Float) -> Unit = {},
+    onSetPinchZoomEnabled: (Boolean) -> Unit = {},
+    onSetReactiveBackgroundEnabled: (Boolean) -> Unit = {},
+    onSetDynamicColorsEnabled: (Boolean) -> Unit = {},
+    onSetLyricsAutoScrollEnabled: (Boolean) -> Unit = {},
+    onSetLyricsKaraokeEnabled: (Boolean) -> Unit = {},
+    onSetLyricsFontScale: (Float) -> Unit = {},
+    onSetVideoEffectsEnabled: (Boolean) -> Unit = {},
+    onSetGestureHapticsEnabled: (Boolean) -> Unit = {},
     onRestoreDefaultAppearance: () -> Unit,
     onSetBackgroundPlayback: (Boolean) -> Unit,
     onSetGaplessPlayback: (Boolean) -> Unit,
@@ -360,7 +378,7 @@ fun SettingsScreen(
         }
 
         // 2. MOVIMIENTO Y EFECTOS
-        SectionLabel("Movimiento y efectos")
+        SectionLabel("Movimiento, 3D y gestos")
 
         LiquidGlassCard(cornerRadius = 22.dp, tier = LumaGlassTier.CARD) {
             Column(
@@ -376,6 +394,69 @@ fun SettingsScreen(
                     onCheckedChange = {
                         haptics.tick()
                         onSetAnimationsEnabled(it)
+                    }
+                )
+
+                SettingsToggleRow(
+                    icon = Icons.Rounded.ViewCarousel,
+                    title = "Carrusel Cover Flow 3D",
+                    subtitle = "Perspectiva envolvente en Inicio, Música, Vídeos y Playlists",
+                    checked = settings.coverFlowEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetCoverFlowEnabled(it)
+                    }
+                )
+
+                if (settings.coverFlowEnabled) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SettingsSliderRow(
+                            label = "Profundidad 3D Cover Flow",
+                            valueLabel = "${(settings.coverFlowPerspective * 100).toInt()}%",
+                            value = settings.coverFlowPerspective,
+                            valueRange = 0.25f..1.4f,
+                            onValueChange = onSetCoverFlowPerspective
+                        )
+                        SettingsSliderRow(
+                            label = "Tamaño de tarjetas en carrusel",
+                            valueLabel = "${(settings.cardScale * 100).toInt()}%",
+                            value = settings.cardScale,
+                            valueRange = 0.85f..1.2f,
+                            onValueChange = onSetCardScale
+                        )
+                    }
+                }
+
+                SettingsToggleRow(
+                    icon = Icons.Rounded.ZoomIn,
+                    title = "Zoom con dos dedos en bibliotecas",
+                    subtitle = "Pellizca para cambiar densidad de columnas en canciones, álbumes y vídeos",
+                    checked = settings.pinchZoomEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetPinchZoomEnabled(it)
+                    }
+                )
+
+                SettingsToggleRow(
+                    icon = Icons.Rounded.ColorLens,
+                    title = "Colores dinámicos de carátula",
+                    subtitle = "Adapta visualizador, botones y resaltado a los colores del álbum",
+                    checked = settings.dynamicColorsEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetDynamicColorsEnabled(it)
+                    }
+                )
+
+                SettingsToggleRow(
+                    icon = Icons.Rounded.BlurOn,
+                    title = "Fondo reactivo al ritmo",
+                    subtitle = "Pulso sutil de graves y luz ambiental en el reproductor",
+                    checked = settings.reactiveBackgroundEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetReactiveBackgroundEnabled(it)
                     }
                 )
 
@@ -431,12 +512,32 @@ fun SettingsScreen(
 
                 SettingsToggleRow(
                     icon = Icons.Rounded.Vibration,
-                    title = "Efectos hápticos",
-                    subtitle = "Respuesta táctil en gestos, pestañas, favoritos y cola",
+                    title = "Efectos hápticos generales",
+                    subtitle = "Respuesta táctil en botones, pestañas, favoritos y cola",
                     checked = settings.hapticsEnabled,
                     onCheckedChange = {
                         onSetHapticsEnabled(it)
                         if (it) haptics.impact()
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.TouchApp,
+                    title = "Háptica en gestos y reordenamiento",
+                    subtitle = "Vibración sutil al cambiar pista, abrir letra o arrastrar elementos",
+                    checked = settings.gestureHapticsEnabled,
+                    onCheckedChange = {
+                        onSetGestureHapticsEnabled(it)
+                        if (it) haptics.tick()
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.VideoSettings,
+                    title = "Gestos táctiles en reproductor de vídeo",
+                    subtitle = "Doble toque ±10s, brillo izquierdo, volumen derecho y barrido",
+                    checked = settings.videoEffectsEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetVideoEffectsEnabled(it)
                     }
                 )
                 SettingsToggleRow(
@@ -482,7 +583,7 @@ fun SettingsScreen(
                 SettingsToggleRow(
                     icon = Icons.Rounded.BatterySaver,
                     title = "Modo ahorro de batería",
-                    subtitle = "Reduce el desenfoque en vivo, orbes y visualizador continuo",
+                    subtitle = "Reduce el desenfoque en vivo, 3D, orbes y visualizador continuo",
                     checked = settings.batterySaverMode,
                     onCheckedChange = {
                         haptics.tick()
@@ -492,11 +593,40 @@ fun SettingsScreen(
             }
         }
 
-        // 2. REPRODUCCIÓN
-        SectionLabel("Reproducción")
+        // 3. LETRAS Y REPRODUCCIÓN
+        SectionLabel("Reproducción y Letras")
 
         LiquidGlassCard(cornerRadius = 22.dp) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Sync,
+                    title = "Desplazamiento automático en letras",
+                    subtitle = "Sigue automáticamente el verso actual durante toda la canción",
+                    checked = settings.lyricsAutoScrollEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetLyricsAutoScrollEnabled(it)
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Lyrics,
+                    title = "Resaltado karaoke por palabra",
+                    subtitle = "Anima palabra por palabra cuando el archivo LRC incluye marcas",
+                    checked = settings.lyricsKaraokeEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetLyricsKaraokeEnabled(it)
+                    }
+                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsSliderRow(
+                        label = "Tamaño de texto en letras",
+                        valueLabel = "${(settings.lyricsFontScale * 100).toInt()}%",
+                        value = settings.lyricsFontScale,
+                        valueRange = 0.8f..1.4f,
+                        onValueChange = onSetLyricsFontScale
+                    )
+                }
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     SettingsSliderRow(
                         label = "Crossfade entre pistas",
@@ -539,7 +669,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. BIBLIOTECA
+        // 4. BIBLIOTECA
         SectionLabel("Biblioteca")
 
         LiquidGlassCard(cornerRadius = 22.dp) {
@@ -593,7 +723,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. AUDIO
+        // 5. AUDIO
         SectionLabel("Audio")
 
         LiquidGlassCard(cornerRadius = 22.dp) {
