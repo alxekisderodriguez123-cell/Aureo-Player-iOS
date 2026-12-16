@@ -1,15 +1,19 @@
+
 name: Build Luma Player Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
-    name: Compile Android APK (Linux)
+    name: Compile Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -23,31 +27,39 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
+      - name: Verify Android SDK
+        run: |
+          sdkmanager --list_installed
+          java -version
+          gradle --version
+
       - name: Build Debug APK
         working-directory: android
         run: gradle assembleDebug --stacktrace
 
-      - name: Build Release APK (Unsigned)
+      - name: Build Release APK
         working-directory: android
         run: gradle assembleRelease --stacktrace
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: LumaPlayer-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Upload Release APK Artifact
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LumaPlayer-release-unsigned-apk
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
-          if-no-files-found: warn
+          if-no-files-found: error
