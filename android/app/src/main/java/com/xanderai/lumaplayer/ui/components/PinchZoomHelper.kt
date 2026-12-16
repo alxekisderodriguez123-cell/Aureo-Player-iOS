@@ -1,7 +1,7 @@
+
 package com.xanderai.lumaplayer.ui.components
 
 import android.os.SystemClock
-import androidx.compose.foundation.gestures.awaitEachPointerEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import com.xanderai.lumaplayer.data.model.GestureSensitivity
 import kotlin.math.hypot
 
 @Stable
@@ -33,8 +34,8 @@ fun rememberPinchZoomController(): PinchZoomController {
 }
 
 /**
- * Detects 2-finger pinch gestures on Initial pass without interfering with 1-finger vertical
- * scrolling, taps, or child menus. Only consumes pointer changes while 2+ fingers are pressed.
+ * Detects 2-finger pinch gestures without interfering with
+ * 1-finger scrolling, taps, or child menus.
  */
 @Composable
 fun Modifier.lumaPinchToZoom(
@@ -51,13 +52,14 @@ fun Modifier.lumaPinchToZoom(
 
     if (!enabled) return this
 
-    return this.pointerInput(controller) {
+    return pointerInput(controller) {
         awaitPointerEventScope {
             var trackingPinch = false
             var baseSpan = 0f
 
             while (true) {
                 val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+
                 if (!latestEnabled) {
                     trackingPinch = false
                     baseSpan = 0f
@@ -65,6 +67,7 @@ fun Modifier.lumaPinchToZoom(
                 }
 
                 val pressed = event.changes.filter { it.pressed }
+
                 if (pressed.size >= 2) {
                     val p0 = pressed[0].position
                     val p1 = pressed[1].position
@@ -76,6 +79,7 @@ fun Modifier.lumaPinchToZoom(
                         controller.markPinchActive()
                     } else if (baseSpan > 12f && span > 12f) {
                         controller.markPinchActive()
+
                         val ratio = span / baseSpan
                         val sens = latestSensitivity.coerceIn(0.6f, 1.5f)
                         val zoomInThreshold = 1f + (0.18f / sens)
@@ -90,7 +94,6 @@ fun Modifier.lumaPinchToZoom(
                         }
                     }
 
-                    // Consume only multi-touch movements so single-finger LazyColumn/Grid never stalls
                     event.changes.forEach { it.consume() }
                 } else {
                     if (trackingPinch) {
@@ -104,6 +107,36 @@ fun Modifier.lumaPinchToZoom(
     }
 }
 
+/**
+ * Overload for the app's persisted sensitivity setting.
+ * Keeps existing screen calls compatible without changing their behavior.
+ */
+@Composable
+fun Modifier.lumaPinchToZoom(
+    enabled: Boolean,
+    controller: PinchZoomController,
+    sensitivity: GestureSensitivity,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit
+): Modifier {
+    val multiplier = when (sensitivity) {
+        GestureSensitivity.LOW -> 0.75f
+        GestureSensitivity.MEDIUM -> 1.0f
+        GestureSensitivity.HIGH -> 1.3f
+    }
+
+    return lumaPinchToZoom(
+        enabled = enabled,
+        controller = controller,
+        sensitivity = multiplier,
+        onZoomIn = onZoomIn,
+        onZoomOut = onZoomOut
+    )
+}
+
 private fun distanceBetween(a: Offset, b: Offset): Float {
-    return hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat()
+    return hypot(
+        (a.x - b.x).toDouble(),
+        (a.y - b.y).toDouble()
+    ).toFloat()
 }
