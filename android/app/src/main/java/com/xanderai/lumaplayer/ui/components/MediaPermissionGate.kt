@@ -91,7 +91,7 @@ fun MediaPermissionExplanatoryView(
                                 )
                             )
                         )
-                        .border(1.dp, palette.glassHighlight, CircleShape),
+                        .border(1.dp, palette.glassHighlightBorder, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

@@ -3,7 +3,7 @@ package com.xanderai.lumaplayer.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.RepeatMode as AnimationRepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -211,7 +211,7 @@ fun ExpandedPlayerScreen(
         targetValue = if (playbackState.isPlaying && effects.effectiveAnimations && effects.effectiveLighting) 1.12f else 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
+            repeatMode = AnimationRepeatMode.Reverse
         ),
         label = "play_aura_pulse"
     )
