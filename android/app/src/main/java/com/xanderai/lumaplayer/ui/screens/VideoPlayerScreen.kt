@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachPointerEvent
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -234,12 +233,12 @@ fun VideoPlayerScreen(
                 .then(
                     if (effects.videoEffectsEnabled) {
                         Modifier.pointerInput(effects.gestureSensitivity) {
-                            awaitEachPointerEventScope {
+                            awaitPointerEventScope {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val touchSlop = viewConfiguration.touchSlop
                                 val startX = down.position.x
                                 val isLeftHalf = startX < size.width / 2f
-                                val sens = effects.gestureSensitivity.multiplier
+                                val sens = 95f / effects.gestureSensitivity.thresholdPx
 
                                 var accumX = 0f
                                 var accumY = 0f
