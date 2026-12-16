@@ -1,0 +1,213 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+    --font-sans: "DM Sans", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", monospace;
+    --luma-accent: #3fa9ff;
+    --luma-accent-2: #7ce8ff;
+    --luma-card-alpha: 0.72;
+    --luma-blur-row: 12px;
+    --luma-blur-card: 22px;
+    --luma-blur-dock: 32px;
+    --luma-blur-modal: 36px;
+    --luma-motion-ms: 280ms;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Liquid Glass surface hierarchy with real backdrop refraction & specular highlight */
+.luma-glass-row {
+  backdrop-filter: blur(var(--luma-blur-row)) saturate(155%);
+  -webkit-backdrop-filter: blur(var(--luma-blur-row)) saturate(155%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 18px rgba(3, 10, 28, 0.08);
+}
+
+.luma-glass {
+  backdrop-filter: blur(var(--luma-blur-card)) saturate(170%);
+  -webkit-backdrop-filter: blur(var(--luma-blur-card)) saturate(170%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(124, 232, 255, 0.08),
+    0 14px 36px rgba(3, 10, 28, 0.14);
+}
+
+.luma-glass-dock {
+  backdrop-filter: blur(var(--luma-blur-dock)) saturate(185%);
+  -webkit-backdrop-filter: blur(var(--luma-blur-dock)) saturate(185%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(124, 232, 255, 0.12),
+    0 18px 46px rgba(2, 8, 26, 0.22);
+}
+
+.luma-glass-modal {
+  backdrop-filter: blur(var(--luma-blur-modal)) saturate(190%);
+  -webkit-backdrop-filter: blur(var(--luma-blur-modal)) saturate(190%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 24px 60px rgba(2, 6, 20, 0.38);
+}
+
+.dark .luma-glass-row {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 8px 20px rgba(2, 6, 18, 0.28);
+}
+
+.dark .luma-glass {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(124, 232, 255, 0.08),
+    0 16px 40px rgba(2, 6, 18, 0.44);
+}
+
+.dark .luma-glass-dock {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(124, 232, 255, 0.14),
+    0 20px 50px rgba(2, 6, 18, 0.56);
+}
+
+[data-lighting="off"] .luma-glass,
+[data-lighting="off"] .luma-glass-dock,
+[data-lighting="off"] .luma-glass-row,
+[data-lighting="off"] .luma-glass-modal {
+  box-shadow: none !important;
+}
+
+/* Smooth horizontal carousel scrollbar polish */
+.luma-carousel {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.luma-carousel::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom sleek range slider */
+input[type="range"].luma-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].luma-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+}
+
+input[type="range"].luma-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(63, 169, 255, 0.7);
+  margin-top: -4.5px;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].luma-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+/* Motion keyframes */
+@keyframes lumaSectionIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lumaSlideNext {
+  from {
+    opacity: 0;
+    transform: translateX(34px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes lumaSlidePrev {
+  from {
+    opacity: 0;
+    transform: translateX(-34px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes lumaHeartPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.28); }
+  100% { transform: scale(1); }
+}
+
+.luma-section-in {
+  animation: lumaSectionIn var(--luma-motion-ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.luma-slide-next {
+  animation: lumaSlideNext var(--luma-motion-ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.luma-slide-prev {
+  animation: lumaSlidePrev var(--luma-motion-ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.luma-heart-pop {
+  animation: lumaHeartPop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+[data-animations="off"] *,
+[data-animations="off"] *::before,
+[data-animations="off"] *::after,
+[data-battery="on"] *,
+[data-battery="on"] *::before,
+[data-battery="on"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+[data-motion="reduced"] .luma-slide-next,
+[data-motion="reduced"] .luma-slide-prev,
+[data-motion="reduced"] .luma-section-in {
+  animation-name: lumaSectionIn;
+  animation-duration: 130ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

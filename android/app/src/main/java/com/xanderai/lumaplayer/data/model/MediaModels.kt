@@ -1,0 +1,190 @@
+package com.xanderai.lumaplayer.data.model
+
+import android.net.Uri
+
+enum class MediaKind {
+    AUDIO,
+    VIDEO
+}
+
+enum class RepeatMode {
+    OFF,
+    ALL,
+    ONE
+}
+
+enum class VisualizerMode(val label: String) {
+    SPECTRUM("Barras de espectro"),
+    BARS("Barras verticales"),
+    WAVEFORM("Ondas de audio"),
+    CIRCULAR("Visualizador circular"),
+    ANIMATED_WAVES("Formas de onda animadas")
+}
+
+enum class MotionIntensity(val label: String, val speedMultiplier: Float) {
+    FULL("Completa", 1.0f),
+    BALANCED("Equilibrada", 0.7f),
+    MINIMAL("Mínima", 0.35f)
+}
+
+enum class GestureSensitivity(val label: String, val thresholdPx: Float) {
+    LOW("Baja", 145f),
+    MEDIUM("Media", 95f),
+    HIGH("Alta", 60f)
+}
+
+enum class ThemeMode(val label: String) {
+    AUTO("Automático"),
+    LIGHT("Claro"),
+    DARK("Oscuro")
+}
+
+enum class QueueBehavior(val label: String) {
+    REPLACE_WITH_LIST("Reemplazar cola con la lista"),
+    PLAY_NEXT_SINGLE("Insertar solo la pista elegida")
+}
+
+enum class DurationFilter(val label: String, val minMs: Long, val maxMs: Long) {
+    ALL("Todas", 0L, Long.MAX_VALUE),
+    SHORT("Cortas (< 2 min)", 0L, 120_000L),
+    MEDIUM("Normales (2 - 5 min)", 120_000L, 300_000L),
+    LONG("Largas (> 5 min)", 300_000L, Long.MAX_VALUE)
+}
+
+enum class AccentPreset(
+    val id: String,
+    val label: String,
+    val primaryHex: Long,
+    val secondaryHex: Long
+) {
+    SKY_BLUE("sky_blue", "Azul Luma", 0xFF3FA9FF, 0xFF7CE8FF),
+    INDIGO("indigo", "Índigo", 0xFF5D7CFF, 0xFF9FB4FF),
+    VIOLET("violet", "Violeta", 0xFF9E6BFF, 0xFFC7A6FF),
+    ROSE("rose", "Rosa", 0xFFFF5E9E, 0xFFFFA8CB),
+    AMBER("amber", "Ámbar", 0xFFFFA43D, 0xFFFFD089),
+    EMERALD("emerald", "Esmeralda", 0xFF34D399, 0xFF86EFAC),
+    SILVER("silver", "Platino", 0xFFB8C7E0, 0xFFE6EEF9)
+}
+
+enum class SortOrder(val label: String) {
+    TITLE("Título"),
+    ARTIST("Artista"),
+    ALBUM("Álbum"),
+    DURATION("Duración"),
+    DATE_ADDED("Fecha")
+}
+
+data class AudioTrack(
+    val id: Long,
+    val contentUri: Uri,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val albumId: Long,
+    val albumArtUri: Uri?,
+    val durationMs: Long,
+    val dateAddedSec: Long,
+    val dateModifiedSec: Long = 0L,
+    val filePath: String = "",
+    val sizeBytes: Long = 0L,
+    val mimeType: String = "audio/mpeg",
+    val bitrateKbps: Int = 0
+)
+
+data class VideoItem(
+    val id: Long,
+    val contentUri: Uri,
+    val title: String,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val dateAddedSec: Long,
+    val folderName: String,
+    val filePath: String = "",
+    val mimeType: String = "video/mp4"
+)
+
+data class AlbumGroup(
+    val albumId: Long,
+    val name: String,
+    val artist: String,
+    val artUri: Uri?,
+    val tracks: List<AudioTrack>
+)
+
+data class ArtistGroup(
+    val name: String,
+    val tracks: List<AudioTrack>,
+    val artUri: Uri?
+)
+
+data class Playlist(
+    val id: Long,
+    val name: String,
+    val createdAt: Long,
+    val tracks: List<AudioTrack> = emptyList()
+)
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+data class SleepTimerState(
+    val active: Boolean = false,
+    val totalMinutes: Int = 0,
+    val remainingSeconds: Long = 0L
+)
+
+data class EqualizerState(
+    val enabled: Boolean = true,
+    val presetName: String = "Personalizado",
+    val bandLevelsMb: List<Int> = List(10) { 0 },
+    val bassBoostStrength: Int = 350,
+    val virtualizerStrength: Int = 300
+)
+
+data class PlaybackUiState(
+    val currentMediaId: Long? = null,
+    val currentKind: MediaKind = MediaKind.AUDIO,
+    val currentTitle: String = "",
+    val currentSubtitle: String = "",
+    val currentArtUri: Uri? = null,
+    val currentContentUri: Uri? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val volume: Float = 0.85f,
+    val queue: List<QueueMediaItem> = emptyList(),
+    val currentQueueIndex: Int = -1,
+    val videoMinimizedToAudio: Boolean = false,
+    val sleepTimer: SleepTimerState = SleepTimerState()
+)
+
+data class QueueMediaItem(
+    val mediaId: Long,
+    val kind: MediaKind,
+    val title: String,
+    val subtitle: String,
+    val durationMs: Long,
+    val contentUri: Uri,
+    val artUri: Uri?
+)
+
+data class DuplicateGroup(
+    val signature: String,
+    val tracks: List<AudioTrack>
+)
+
+data class MediaPermissionState(
+    val audioGranted: Boolean = false,
+    val videoGranted: Boolean = false,
+    val promptCompleted: Boolean = false,
+    val permanentlyDenied: Boolean = false
+) {
+    val hasAnyAccess: Boolean get() = audioGranted || videoGranted
+    val hasAllAccess: Boolean get() = audioGranted && videoGranted
+}

@@ -1,0 +1,230 @@
+package com.xanderai.lumaplayer
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.xanderai.lumaplayer.data.model.MediaKind
+import com.xanderai.lumaplayer.data.model.MediaPermissionState
+import com.xanderai.lumaplayer.data.model.QueueMediaItem
+import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.ui.navigation.LumaNavHost
+import com.xanderai.lumaplayer.ui.theme.LumaPlayerTheme
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private var permissionState by mutableStateOf(MediaPermissionState())
+    private var mediaObserverJob: Job? = null
+    private var notificationsPromptedThisSession = false
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val updated = readPermissionState(promptCompleted = true)
+        val blocked = !updated.hasAnyAccess && !canShowAnyMediaRationale()
+        permissionState = updated.copy(permanentlyDenied = blocked)
+        if (updated.hasAnyAccess) {
+            refreshLibraryAndObserve()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val app = application as LumaApplication
+        app.playbackController.connect()
+
+        val initial = readPermissionState(promptCompleted = false)
+        permissionState = initial
+        if (initial.hasAnyAccess) {
+            permissionState = initial.copy(promptCompleted = true)
+            lifecycleScope.launch {
+                val autoScan = app.preferences.settingsFlow.first().autoScanOnStart
+                startMediaObserverIfNeeded()
+                if (autoScan || app.repository.audioTracks.value.isEmpty()) {
+                    app.repository.refreshLibrary()
+                }
+            }
+        } else {
+            requestRequiredPermissions(includeNotifications = true)
+        }
+
+        handleExternalViewIntent(intent)
+
+        setContent {
+            val settings by app.preferences.settingsFlow.collectAsState(initial = AppSettings())
+            LumaPlayerTheme(settings = settings) {
+                LumaNavHost(
+                    app = app,
+                    permissionState = permissionState,
+                    onRequestPermission = { requestRequiredPermissions(includeNotifications = false) },
+                    onOpenAppSettings = { openAppSettings() }
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val prev = permissionState
+        val current = readPermissionState(
+            promptCompleted = prev.promptCompleted || checkAnyMediaPermission()
+        )
+        val blocked = !current.hasAnyAccess && current.promptCompleted && !canShowAnyMediaRationale()
+        permissionState = current.copy(permanentlyDenied = blocked)
+
+        if (current.hasAnyAccess && (
+                !prev.hasAnyAccess ||
+                    prev.audioGranted != current.audioGranted ||
+                    prev.videoGranted != current.videoGranted ||
+                    mediaObserverJob?.isActive != true
+                )
+        ) {
+            refreshLibraryAndObserve()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleExternalViewIntent(intent)
+    }
+
+    private fun handleExternalViewIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW) return
+        val app = application as LumaApplication
+        val mime = intent.type ?: contentResolver.getType(data) ?: ""
+        val kind = if (mime.startsWith("video/")) MediaKind.VIDEO else MediaKind.AUDIO
+        val title = data.lastPathSegment ?: "Archivo multimedia"
+        val item = QueueMediaItem(
+            mediaId = data.toString().hashCode().toLong(),
+            kind = kind,
+            title = title,
+            subtitle = "Archivo externo",
+            durationMs = 0L,
+            contentUri = data,
+            artUri = null
+        )
+        app.playbackController.playQueueItems(listOf(item), 0)
+    }
+
+    private fun refreshLibraryAndObserve() {
+        val app = application as LumaApplication
+        startMediaObserverIfNeeded()
+        lifecycleScope.launch {
+            app.repository.refreshLibrary()
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startMediaObserverIfNeeded() {
+        if (mediaObserverJob?.isActive == true) return
+        val app = application as LumaApplication
+        mediaObserverJob = lifecycleScope.launch {
+            app.repository.observeMediaStoreChanges()
+                .debounce(1100L)
+                .collect {
+                    if (checkAnyMediaPermission()) {
+                        app.repository.refreshLibrary()
+                    }
+                }
+        }
+    }
+
+    private fun checkAnyMediaPermission(): Boolean {
+        val st = readPermissionState(promptCompleted = permissionState.promptCompleted)
+        return st.hasAnyAccess
+    }
+
+    private fun readPermissionState(promptCompleted: Boolean): MediaPermissionState {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val audioGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val videoGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.READ_MEDIA_VIDEO
+            ) == PackageManager.PERMISSION_GRANTED
+            MediaPermissionState(
+                audioGranted = audioGranted,
+                videoGranted = videoGranted,
+                promptCompleted = promptCompleted || audioGranted || videoGranted
+            )
+        } else {
+            val storageGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            MediaPermissionState(
+                audioGranted = storageGranted,
+                videoGranted = storageGranted,
+                promptCompleted = promptCompleted || storageGranted
+            )
+        }
+    }
+
+    private fun canShowAnyMediaRationale(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_MEDIA_AUDIO) ||
+                ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun requestRequiredPermissions(includeNotifications: Boolean) {
+        val permissions = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                permissions.add(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+                permissions.add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            if (includeNotifications && !notificationsPromptedThisSession &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationsPromptedThisSession = true
+                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+        if (permissions.isEmpty()) {
+            permissionState = readPermissionState(promptCompleted = true)
+            refreshLibraryAndObserve()
+        } else {
+            permissionLauncher.launch(permissions.toTypedArray())
+        }
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+}

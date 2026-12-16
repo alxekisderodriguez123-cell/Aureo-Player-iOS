@@ -1,0 +1,6 @@
+{
+  "name": "Luma Player",
+  "description": "Luma Player — Native Android Liquid Glass music and video player by XanderAI, with real-time audio visualizers, equalizer, Media3 playback, and interactive companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

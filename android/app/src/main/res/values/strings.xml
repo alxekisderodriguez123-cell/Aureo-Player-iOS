@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Luma Player</string>
+    <string name="app_tagline">Tu música. Tus vídeos. Tu mundo.</string>
+    <string name="made_by_xanderai">Hecho con ❤️ por XanderAI</string>
+    <string name="widget_name">Luma Player Mini</string>
+    <string name="notification_channel_name">Reproducción multimedia</string>
+    <string name="notification_channel_desc">Controles de música y vídeo en segundo plano y pantalla de bloqueo</string>
+    <string name="no_track_playing">Sin reproducción activa</string>
+    <string name="tap_to_open">Toca para abrir Luma Player</string>
+
+    <!-- Navegación -->
+    <string name="nav_home">Inicio</string>
+    <string name="nav_music">Música</string>
+    <string name="nav_videos">Vídeos</string>
+    <string name="nav_playlists">Playlists</string>
+    <string name="nav_queue">Cola</string>
+    <string name="nav_settings">Ajustes</string>
+
+    <!-- Permisos y Estados -->
+    <string name="permission_title">Acceso a tu biblioteca local</string>
+    <string name="permission_desc">Luma Player necesita permiso para leer los archivos de música y vídeo almacenados en tu dispositivo. Todo funciona sin conexión.</string>
+    <string name="permission_grant">Conceder permiso</string>
+    <string name="empty_music">No se encontraron archivos de música en el dispositivo.</string>
+    <string name="empty_videos">No se encontraron vídeos locales en el dispositivo.</string>
+    <string name="scanning_library">Escaneando biblioteca local…</string>
+
+    <!-- Ajustes -->
+    <string name="settings_title">Configuración</string>
+    <string name="settings_appearance">Apariencia</string>
+    <string name="settings_playback">Reproducción</string>
+    <string name="settings_library">Biblioteca</string>
+    <string name="settings_audio">Audio</string>
+    <string name="settings_about">Acerca de</string>
+    <string name="restore_defaults">Restaurar apariencia predeterminada</string>
+</resources>

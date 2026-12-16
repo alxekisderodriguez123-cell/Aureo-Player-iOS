@@ -1,0 +1,987 @@
+package com.xanderai.lumaplayer.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.FolderOff
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.xanderai.lumaplayer.data.model.AccentPreset
+import com.xanderai.lumaplayer.data.model.DuplicateGroup
+import com.xanderai.lumaplayer.data.model.GestureSensitivity
+import com.xanderai.lumaplayer.data.model.MediaPermissionState
+import com.xanderai.lumaplayer.data.model.MotionIntensity
+import com.xanderai.lumaplayer.data.model.QueueBehavior
+import com.xanderai.lumaplayer.data.model.SleepTimerState
+import com.xanderai.lumaplayer.data.model.ThemeMode
+import com.xanderai.lumaplayer.data.model.VisualizerMode
+import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.data.repository.ScanSummary
+import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
+import com.xanderai.lumaplayer.ui.components.LumaGlassTier
+import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
+import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import java.io.File
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    sleepTimer: SleepTimerState,
+    scanSummary: ScanSummary,
+    permissionState: MediaPermissionState,
+    duplicates: List<DuplicateGroup>,
+    excludedPaths: List<String>,
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentPreset: (AccentPreset) -> Unit,
+    onPickCustomBackground: (Uri) -> Unit,
+    onRemoveCustomBackground: () -> Unit,
+    onSetBackgroundBlur: (Float) -> Unit,
+    onSetBackgroundDim: (Float) -> Unit,
+    onSetBackgroundBrightness: (Float) -> Unit,
+    onSetCardTransparency: (Float) -> Unit,
+    onSetGlassBlurLevel: (Float) -> Unit,
+    onSetAnimationsEnabled: (Boolean) -> Unit,
+    onSetMotionIntensity: (MotionIntensity) -> Unit,
+    onSetReducedMotion: (Boolean) -> Unit,
+    onSetBatterySaverMode: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
+    onSetArtworkAnimationEnabled: (Boolean) -> Unit,
+    onSetDynamicBackgroundEnabled: (Boolean) -> Unit,
+    onSetLightingEffectsEnabled: (Boolean) -> Unit,
+    onSetVisualizerEnabled: (Boolean) -> Unit,
+    onSetGestureSensitivity: (GestureSensitivity) -> Unit,
+    onRestoreDefaultAppearance: () -> Unit,
+    onSetBackgroundPlayback: (Boolean) -> Unit,
+    onSetGaplessPlayback: (Boolean) -> Unit,
+    onSetCrossfadeSeconds: (Int) -> Unit,
+    onSetResumePlayback: (Boolean) -> Unit,
+    onSetQueueBehavior: (QueueBehavior) -> Unit,
+    onSetAutoScan: (Boolean) -> Unit,
+    onScanNow: () -> Unit,
+    onClearArtworkCache: () -> Unit,
+    onRemoveExcludedPath: (String) -> Unit,
+    onSetNotifications: (Boolean) -> Unit,
+    onSetVisualizerMode: (VisualizerMode) -> Unit,
+    onSetSleepTimer: (Int) -> Unit,
+    onOpenEqualizer: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val haptics = rememberLumaHaptics()
+    var showTimerDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showVisualizerDialog by remember { mutableStateOf(false) }
+    var showQueueBehaviorDialog by remember { mutableStateOf(false) }
+    var showDuplicatesDialog by remember { mutableStateOf(false) }
+    var showExcludedDialog by remember { mutableStateOf(false) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickCustomBackground(uri)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .padding(bottom = 148.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "Configuración",
+            color = palette.textPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        // 1. APARIENCIA
+        SectionLabel("Apariencia")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Tema", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(settings.themeMode.label, color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemePreviewTile(
+                            label = "Claro",
+                            selected = settings.themeMode == ThemeMode.LIGHT,
+                            brush = Brush.linearGradient(listOf(Color(0xFFEAF2FF), Color(0xFF9AC2FF))),
+                            onClick = { onSetThemeMode(ThemeMode.LIGHT) }
+                        )
+                        ThemePreviewTile(
+                            label = "Oscuro",
+                            selected = settings.themeMode == ThemeMode.DARK,
+                            brush = Brush.linearGradient(listOf(Color(0xFF06122B), Color(0xFF193C7A))),
+                            onClick = { onSetThemeMode(ThemeMode.DARK) }
+                        )
+                        ThemePreviewTile(
+                            label = "Auto",
+                            selected = settings.themeMode == ThemeMode.AUTO,
+                            brush = Brush.linearGradient(listOf(Color(0xFFEAF2FF), Color(0xFF0A1D42))),
+                            onClick = { onSetThemeMode(ThemeMode.AUTO) }
+                        )
+                    }
+                }
+
+                // Custom Background Selector
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Fondo personalizado", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val bgFile = settings.customBackgroundPath?.let { File(it) }?.takeIf { it.exists() }
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.backgroundMid)
+                                .border(1.dp, palette.glassHighlightBorder, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bgFile != null) {
+                                AsyncImage(
+                                    model = bgFile,
+                                    contentDescription = "Fondo actual",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.textMuted)
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (bgFile != null) "Imagen de galería activa" else "Fondo dinámico predeterminado",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Se conserva al reiniciar la aplicación",
+                                color = palette.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        TextButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Text(if (bgFile != null) "Cambiar" else "Elegir", color = palette.accentSecondary)
+                        }
+                        if (bgFile != null) {
+                            IconButton(onClick = onRemoveCustomBackground) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar fondo", tint = palette.danger)
+                            }
+                        }
+                    }
+                }
+
+                // Glass & Background Sliders
+                SettingsSliderRow(
+                    label = "Desenfoque del fondo",
+                    valueLabel = "${(settings.backgroundBlur * 100).toInt()}%",
+                    value = settings.backgroundBlur,
+                    valueRange = 0f..1f,
+                    onValueChange = onSetBackgroundBlur
+                )
+                SettingsSliderRow(
+                    label = "Oscurecimiento",
+                    valueLabel = "${(settings.backgroundDim * 100).toInt()}%",
+                    value = settings.backgroundDim,
+                    valueRange = 0.05f..0.85f,
+                    onValueChange = onSetBackgroundDim
+                )
+                SettingsSliderRow(
+                    label = "Brillo del fondo",
+                    valueLabel = "${(settings.backgroundBrightness * 100).toInt()}%",
+                    value = settings.backgroundBrightness,
+                    valueRange = 0.45f..1.3f,
+                    onValueChange = onSetBackgroundBrightness
+                )
+                SettingsSliderRow(
+                    label = "Opacidad de tarjetas cristal",
+                    valueLabel = "${(settings.cardTransparency * 100).toInt()}%",
+                    value = settings.cardTransparency,
+                    valueRange = 0.15f..1f,
+                    onValueChange = onSetCardTransparency
+                )
+
+                SettingsSliderRow(
+                    label = "Desenfoque del cristal (Liquid Glass)",
+                    valueLabel = "${(settings.glassBlurLevel * 100).toInt()}%",
+                    value = settings.glassBlurLevel,
+                    valueRange = 0f..1f,
+                    onValueChange = onSetGlassBlurLevel
+                )
+
+                // Accent colors
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Acento de color", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        AccentPreset.entries.forEach { preset ->
+                            val selected = settings.accentPreset == preset
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preset.primaryHex))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        haptics.tick()
+                                        onSetAccentPreset(preset)
+                                    }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.glassSurfaceStrong)
+                        .clickable {
+                            haptics.impact()
+                            onRestoreDefaultAppearance()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.Restore, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Restaurar apariencia predeterminada",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 2. MOVIMIENTO Y EFECTOS
+        SectionLabel("Movimiento y efectos")
+
+        LiquidGlassCard(cornerRadius = 22.dp, tier = LumaGlassTier.CARD) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Animaciones globales",
+                    subtitle = "Transiciones suaves entre pantallas, barras y controles",
+                    checked = settings.animationsEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetAnimationsEnabled(it)
+                    }
+                )
+
+                // Motion intensity selector
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Intensidad de animaciones",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    SegmentedChoiceRow(
+                        options = MotionIntensity.entries.map { it to it.label },
+                        selected = settings.motionIntensity,
+                        onSelect = {
+                            haptics.tick()
+                            onSetMotionIntensity(it)
+                        }
+                    )
+                }
+
+                // Gesture sensitivity selector
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Swipe, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sensibilidad de gestos al deslizar",
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    SegmentedChoiceRow(
+                        options = GestureSensitivity.entries.map { it to it.label },
+                        selected = settings.gestureSensitivity,
+                        onSelect = {
+                            haptics.tick()
+                            onSetGestureSensitivity(it)
+                        }
+                    )
+                }
+
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Vibration,
+                    title = "Efectos hápticos",
+                    subtitle = "Respuesta táctil en gestos, pestañas, favoritos y cola",
+                    checked = settings.hapticsEnabled,
+                    onCheckedChange = {
+                        onSetHapticsEnabled(it)
+                        if (it) haptics.impact()
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Image,
+                    title = "Animación de portadas",
+                    subtitle = "Desplazamiento direccional, halo y respiración al reproducir",
+                    checked = settings.artworkAnimationEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetArtworkAnimationEnabled(it)
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Wallpaper,
+                    title = "Fondo dinámico ambiental",
+                    subtitle = "Adapta la iluminación de fondo según la carátula",
+                    checked = settings.dynamicBackgroundEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetDynamicBackgroundEnabled(it)
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.LightMode,
+                    title = "Reflejos e iluminación cristal",
+                    subtitle = "Bordes especulares y sombras ambientales en tarjetas",
+                    checked = settings.lightingEffectsEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetLightingEffectsEnabled(it)
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.AccessibilityNew,
+                    title = "Modo movimiento reducido",
+                    subtitle = "Minimiza desplazamientos y prioriza desvanecimientos rápidos",
+                    checked = settings.reducedMotion,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetReducedMotion(it)
+                    }
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.BatterySaver,
+                    title = "Modo ahorro de batería",
+                    subtitle = "Reduce el desenfoque en vivo, orbes y visualizador continuo",
+                    checked = settings.batterySaverMode,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetBatterySaverMode(it)
+                    }
+                )
+            }
+        }
+
+        // 2. REPRODUCCIÓN
+        SectionLabel("Reproducción")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    SettingsSliderRow(
+                        label = "Crossfade entre pistas",
+                        valueLabel = if (settings.crossfadeSeconds == 0) "Desactivado" else "${settings.crossfadeSeconds} s",
+                        value = settings.crossfadeSeconds.toFloat(),
+                        valueRange = 0f..12f,
+                        onValueChange = { onSetCrossfadeSeconds(it.toInt()) }
+                    )
+                }
+                SettingsToggleRow(
+                    icon = Icons.Rounded.PlayCircle,
+                    title = "Reproducción sin pausas (Gapless)",
+                    checked = settings.gaplessPlayback,
+                    onCheckedChange = onSetGaplessPlayback
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Reanudar última sesión al abrir",
+                    checked = settings.resumePlaybackOnStart,
+                    onCheckedChange = onSetResumePlayback
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Headphones,
+                    title = "Reproducción en segundo plano",
+                    checked = settings.backgroundPlayback,
+                    onCheckedChange = onSetBackgroundPlayback
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Timer,
+                    title = "Temporizador de apagado",
+                    valueText = if (sleepTimer.active) "${(sleepTimer.remainingSeconds / 60) + 1} min" else "Desactivado",
+                    onClick = { showTimerDialog = true }
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.QueueMusic,
+                    title = "Comportamiento de la cola",
+                    valueText = if (settings.queueBehavior == QueueBehavior.REPLACE_WITH_LIST) "Lista" else "Individual",
+                    onClick = { showQueueBehaviorDialog = true }
+                )
+            }
+        }
+
+        // 3. BIBLIOTECA
+        SectionLabel("Biblioteca")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Escaneo automático al iniciar",
+                    checked = settings.autoScanOnStart,
+                    onCheckedChange = onSetAutoScan
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.LockOpen,
+                    title = "Permisos multimedia",
+                    valueText = when {
+                        permissionState.hasAllAccess -> "Concedidos"
+                        permissionState.hasAnyAccess -> "Acceso parcial"
+                        else -> "Denegados"
+                    },
+                    onClick = {
+                        if (permissionState.hasAllAccess || permissionState.permanentlyDenied) {
+                            onOpenAppSettings()
+                        } else {
+                            onRequestPermission()
+                        }
+                    }
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.FindInPage,
+                    title = "Escanear biblioteca ahora",
+                    valueText = "${scanSummary.totalAudio} pistas · ${scanSummary.totalVideos} vídeos",
+                    onClick = onScanNow
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Archivos duplicados",
+                    valueText = "${duplicates.size} grupos",
+                    onClick = { showDuplicatesDialog = true }
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.FolderOff,
+                    title = "Carpetas excluidas",
+                    valueText = "${excludedPaths.size}",
+                    onClick = { showExcludedDialog = true }
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Image,
+                    title = "Limpiar caché de portadas ID3",
+                    valueText = "Recargar",
+                    onClick = onClearArtworkCache
+                )
+            }
+        }
+
+        // 4. AUDIO
+        SectionLabel("Audio")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.Equalizer,
+                    title = "Ecualizador y efectos 3D",
+                    valueText = "10 bandas",
+                    onClick = onOpenEqualizer
+                )
+                SettingsToggleRow(
+                    icon = Icons.Rounded.BlurOn,
+                    title = "Visualizador de audio",
+                    subtitle = "Desactívalo para ahorrar batería",
+                    checked = settings.visualizerEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetVisualizerEnabled(it)
+                    }
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Estilo de visualizador",
+                    valueText = settings.visualizerMode.label,
+                    onClick = { showVisualizerDialog = true }
+                )
+            }
+        }
+
+        // 5. GENERAL Y ACERCA DE
+        SectionLabel("General y Acerca de")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Notificaciones multimedia",
+                    checked = settings.notificationsEnabled,
+                    onCheckedChange = onSetNotifications
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Language,
+                    title = "Idioma de la interfaz",
+                    valueText = "Español",
+                    onClick = {}
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Info,
+                    title = "Acerca de Luma Player",
+                    valueText = "v1.0.0",
+                    onClick = { showAboutDialog = true }
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Luma Player v1.0.0", color = palette.textMuted, fontSize = 12.sp)
+            Text("Hecho con ❤️ por XanderAI", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+
+    if (showTimerDialog) {
+        SleepTimerDialog(
+            active = sleepTimer.active,
+            remainingSeconds = sleepTimer.remainingSeconds,
+            onSelectMinutes = { mins ->
+                onSetSleepTimer(mins)
+                showTimerDialog = false
+            },
+            onDismiss = { showTimerDialog = false }
+        )
+    }
+
+    if (showVisualizerDialog) {
+        AlertDialog(
+            onDismissRequest = { showVisualizerDialog = false },
+            title = { Text("Modo de visualizador") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VisualizerMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onSetVisualizerMode(mode)
+                                    showVisualizerDialog = false
+                                }
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(mode.label, fontWeight = FontWeight.Medium)
+                            if (settings.visualizerMode == mode) Text("Activo")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVisualizerDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showQueueBehaviorDialog) {
+        AlertDialog(
+            onDismissRequest = { showQueueBehaviorDialog = false },
+            title = { Text("Comportamiento de la cola") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QueueBehavior.entries.forEach { behavior ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onSetQueueBehavior(behavior)
+                                    showQueueBehaviorDialog = false
+                                }
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(behavior.label, fontSize = 14.sp)
+                            if (settings.queueBehavior == behavior) Text("✓")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQueueBehaviorDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showDuplicatesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDuplicatesDialog = false },
+            title = { Text("Posibles archivos duplicados") },
+            text = {
+                if (duplicates.isEmpty()) {
+                    Text("No se detectaron canciones duplicadas en tu biblioteca.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        duplicates.take(8).forEach { group ->
+                            val first = group.tracks.first()
+                            Column {
+                                Text("${first.title} — ${first.artist}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    "${group.tracks.size} copias · ${formatDuration(first.durationMs)}",
+                                    fontSize = 12.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDuplicatesDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showExcludedDialog) {
+        AlertDialog(
+            onDismissRequest = { showExcludedDialog = false },
+            title = { Text("Carpetas excluidas") },
+            text = {
+                if (excludedPaths.isEmpty()) {
+                    Text("No hay carpetas excluidas. Puedes excluir una carpeta desde el menú de cualquier canción.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        excludedPaths.forEach { path ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = path,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { onRemoveExcludedPath(path) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Restaurar carpeta")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExcludedDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("Luma Player") },
+            text = {
+                Text(
+                    "Reproductor multimedia personal local-first diseñado con estética Liquid Glass.\n\n" +
+                        "Versión 1.0.0 · Ecosistema XanderAI.\n" +
+                        "Sin publicidad, sin suscripciones y sin servidores externos: tu música y tus vídeos siempre permanecen en tu dispositivo."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("Aceptar") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val palette = LocalLumaPalette.current
+    Text(
+        text = text,
+        color = palette.textSecondary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+}
+
+@Composable
+private fun SettingsSliderRow(
+    label: String,
+    valueLabel: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(valueLabel, color = palette.accentSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = palette.accentPrimary,
+                inactiveTrackColor = palette.glassSubtleBorder
+            )
+        )
+    }
+}
+
+@Composable
+private fun ThemePreviewTile(
+    label: String,
+    selected: Boolean,
+    brush: Brush,
+    onClick: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(width = 48.dp, height = 38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(brush)
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) palette.accentSecondary else palette.glassSubtleBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .clickable(onClick = onClick)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(label, color = if (selected) palette.textPrimary else palette.textMuted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun <T> SegmentedChoiceRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.glassSubtleBorder.copy(alpha = 0.45f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        options.forEach { (value, label) ->
+            val isSelected = value == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (isSelected) palette.accentPrimary else Color.Transparent)
+                    .clickable { onSelect(value) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (isSelected) Color.White else palette.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    val palette = LocalLumaPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = horizontalPadding, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 14.sp)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = palette.textMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = palette.accentPrimary
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    icon: ImageVector,
+    title: String,
+    valueText: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(title, color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(valueText, color = palette.textMuted, fontSize = 12.sp)
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+    }
+}
