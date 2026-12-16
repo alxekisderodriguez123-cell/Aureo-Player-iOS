@@ -811,7 +811,7 @@ fun ExpandedPlayerScreen(
                             Icon(
                                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Reproducir o pausar",
-                                tint = dynContrast,
+                                tint = palette.textPrimary
                                 modifier = Modifier.size(36.dp)
                             )
                         }
