@@ -168,7 +168,11 @@ fun QueueScreen(
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(playbackState.queue, key = { idx, item -> "${item.mediaId}_$idx" }) { idx, item ->
+                itemsIndexed(
+                    items = playbackState.queue,
+                    key = { idx, item -> "${item.mediaId}_$idx" },
+                    contentType = { _, _ -> "queue_row" }
+                ) { idx, item ->
                     val isCurrent = idx == playbackState.currentQueueIndex
                     val isDragging = draggingIndex == idx
                     val isHighlighted = highlightedIndex == idx
@@ -284,7 +288,8 @@ fun QueueScreen(
                                 artUri = item.artUri,
                                 title = item.title,
                                 modifier = Modifier.size(44.dp),
-                                cornerRadius = 10.dp
+                                cornerRadius = 10.dp,
+                                targetSizeDp = 44.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {

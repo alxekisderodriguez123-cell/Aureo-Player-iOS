@@ -1,6 +1,7 @@
 package com.xanderai.lumaplayer.data.preferences
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "luma_preferences")
 
+@Immutable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.SKY_BLUE,
@@ -53,6 +55,7 @@ data class AppSettings(
     val defaultSleepMinutes: Int = 0
 )
 
+@Immutable
 data class SavedSessionState(
     val lastMediaId: Long = -1L,
     val lastPositionMs: Long = 0L,

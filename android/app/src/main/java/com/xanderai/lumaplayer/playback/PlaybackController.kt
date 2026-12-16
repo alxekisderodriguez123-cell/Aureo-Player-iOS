@@ -10,6 +10,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.MediaKind
+import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.QueueBehavior
 import com.xanderai.lumaplayer.data.model.QueueMediaItem
@@ -53,6 +54,9 @@ class PlaybackController(
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
+    private val _progressState = MutableStateFlow(PlaybackProgress())
+    val progressState: StateFlow<PlaybackProgress> = _progressState.asStateFlow()
+
     val playerInstance: Player?
         get() = mediaController ?: LumaMediaService.activePlayer
 
@@ -68,27 +72,34 @@ class PlaybackController(
         scope.launch {
             repository.audioTracks.collect { tracks ->
                 if (tracks.isEmpty()) return@collect
+                val currentSnapshot = _uiState.value
+                if (currentSnapshot.queue.isEmpty() && currentSnapshot.currentMediaId == null) return@collect
                 val trackMap = tracks.associateBy { it.id }
                 _uiState.update { state ->
+                    var changed = false
                     val updatedQueue = state.queue.map { q ->
                         if (q.kind == MediaKind.AUDIO) {
                             val t = trackMap[q.mediaId]
-                            if (t != null) q.copy(artUri = t.albumArtUri, title = t.title, subtitle = t.artist) else q
+                            if (t != null && (t.albumArtUri != q.artUri || t.title != q.title || t.artist != q.subtitle)) {
+                                changed = true
+                                q.copy(artUri = t.albumArtUri, title = t.title, subtitle = t.artist)
+                            } else q
                         } else q
                     }
                     val currentT = state.currentMediaId?.let { trackMap[it] }
-                    state.copy(
-                        queue = updatedQueue,
-                        currentArtUri = if (state.currentKind == MediaKind.AUDIO && currentT != null) {
-                            currentT.albumArtUri
-                        } else state.currentArtUri,
-                        currentTitle = if (state.currentKind == MediaKind.AUDIO && currentT != null) {
-                            currentT.title
-                        } else state.currentTitle,
-                        currentSubtitle = if (state.currentKind == MediaKind.AUDIO && currentT != null) {
-                            currentT.artist
-                        } else state.currentSubtitle
-                    )
+                    val newArt = if (state.currentKind == MediaKind.AUDIO && currentT != null) currentT.albumArtUri else state.currentArtUri
+                    val newTitle = if (state.currentKind == MediaKind.AUDIO && currentT != null) currentT.title else state.currentTitle
+                    val newSub = if (state.currentKind == MediaKind.AUDIO && currentT != null) currentT.artist else state.currentSubtitle
+                    if (!changed && newArt == state.currentArtUri && newTitle == state.currentTitle && newSub == state.currentSubtitle) {
+                        state
+                    } else {
+                        state.copy(
+                            queue = if (changed) updatedQueue else state.queue,
+                            currentArtUri = newArt,
+                            currentTitle = newTitle,
+                            currentSubtitle = newSub
+                        )
+                    }
                 }
             }
         }
@@ -288,6 +299,7 @@ class PlaybackController(
     fun clearQueue() {
         val controller = mediaController ?: return
         controller.clearMediaItems()
+        _progressState.value = PlaybackProgress()
         _uiState.update {
             it.copy(
                 queue = emptyList(),
@@ -345,8 +357,10 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
-        controller.seekTo(positionMs.coerceAtLeast(0L))
-        _uiState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val clampedPos = positionMs.coerceAtLeast(0L)
+        controller.seekTo(clampedPos)
+        val dur = controller.duration.takeIf { it > 0 } ?: _progressState.value.durationMs
+        _progressState.value = PlaybackProgress(positionMs = clampedPos, durationMs = dur.coerceAtLeast(0L))
     }
 
     fun seekBy(deltaMs: Long) {
@@ -443,11 +457,13 @@ class PlaybackController(
             var tickCount = 0
             while (isActive) {
                 mediaController?.let { p ->
-                    val dur = p.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+                    val dur = (p.duration.takeIf { it > 0 } ?: _uiState.value.durationMs).coerceAtLeast(0L)
                     val pos = p.currentPosition.coerceAtLeast(0L)
+                    val playing = p.isPlaying
+                    val queueIdx = p.currentMediaItemIndex
 
                     // Apply configured crossfade tail near end of audio track
-                    if (crossfadeSeconds > 0 && p.isPlaying && dur > 5000L && p.hasNextMediaItem() &&
+                    if (crossfadeSeconds > 0 && playing && dur > 5000L && p.hasNextMediaItem() &&
                         _uiState.value.currentKind == MediaKind.AUDIO
                     ) {
                         val fadeWindowMs = crossfadeSeconds * 1000L
@@ -462,16 +478,27 @@ class PlaybackController(
                         }
                     }
 
-                    _uiState.update {
-                        it.copy(
-                            isPlaying = p.isPlaying,
-                            positionMs = pos,
-                            durationMs = dur.coerceAtLeast(0L),
-                            currentQueueIndex = p.currentMediaItemIndex
-                        )
+                    val prevProgress = _progressState.value
+                    if (prevProgress.positionMs != pos || prevProgress.durationMs != dur) {
+                        _progressState.value = PlaybackProgress(positionMs = pos, durationMs = dur)
                     }
+
+                    val currentState = _uiState.value
+                    if (currentState.isPlaying != playing ||
+                        currentState.durationMs != dur ||
+                        currentState.currentQueueIndex != queueIdx
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                isPlaying = playing,
+                                durationMs = dur,
+                                currentQueueIndex = queueIdx
+                            )
+                        }
+                    }
+
                     tickCount++
-                    if (tickCount % 10 == 0 && p.isPlaying) {
+                    if (tickCount % 10 == 0 && playing) {
                         persistSessionSnapshot()
                     }
                 }
@@ -487,6 +514,10 @@ class PlaybackController(
         val kindStr = extras?.getString("kind") ?: MediaKind.AUDIO.name
         val kind = runCatching { MediaKind.valueOf(kindStr) }.getOrDefault(MediaKind.AUDIO)
         val queueItem = _uiState.value.queue.getOrNull(player.currentMediaItemIndex)
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val dur = (player.duration.takeIf { it > 0 } ?: queueItem?.durationMs ?: 0L).coerceAtLeast(0L)
+
+        _progressState.value = PlaybackProgress(positionMs = pos, durationMs = dur)
 
         _uiState.update { state ->
             state.copy(
@@ -499,8 +530,8 @@ class PlaybackController(
                 currentArtUri = currentItem?.mediaMetadata?.artworkUri ?: queueItem?.artUri,
                 currentContentUri = currentItem?.localConfiguration?.uri ?: queueItem?.contentUri,
                 isPlaying = player.isPlaying,
-                positionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = (player.duration.takeIf { it > 0 } ?: queueItem?.durationMs ?: 0L),
+                positionMs = pos,
+                durationMs = dur,
                 currentQueueIndex = player.currentMediaItemIndex,
                 shuffleEnabled = player.shuffleModeEnabled,
                 repeatMode = fromMedia3Repeat(player.repeatMode),
@@ -512,10 +543,11 @@ class PlaybackController(
     private fun persistSessionSnapshot() {
         val s = _uiState.value
         val id = s.currentMediaId ?: return
+        val pos = _progressState.value.positionMs
         scope.launch {
             preferences.saveSession(
                 mediaId = id,
-                positionMs = s.positionMs,
+                positionMs = pos,
                 queueIndex = s.currentQueueIndex.coerceAtLeast(0),
                 shuffle = s.shuffleEnabled,
                 repeat = s.repeatMode,

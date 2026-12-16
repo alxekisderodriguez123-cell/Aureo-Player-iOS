@@ -1,5 +1,6 @@
 package com.xanderai.lumaplayer.ui.navigation
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,6 +71,22 @@ import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+private val MAIN_TAB_ROUTES = setOf(
+    BottomNavTab.HOME.route,
+    BottomNavTab.MUSIC.route,
+    BottomNavTab.VIDEOS.route,
+    BottomNavTab.PLAYLISTS.route,
+    BottomNavTab.SETTINGS.route
+)
+
+private val TAB_ORDER_MAP = mapOf(
+    BottomNavTab.HOME.route to 0,
+    BottomNavTab.MUSIC.route to 1,
+    BottomNavTab.VIDEOS.route to 2,
+    BottomNavTab.PLAYLISTS.route to 3,
+    BottomNavTab.SETTINGS.route to 4
+)
+
 @Composable
 fun LumaNavHost(
     app: LumaApplication,
@@ -81,9 +99,7 @@ fun LumaNavHost(
     val context = LocalContext.current
 
     val playbackState by app.playbackController.uiState.collectAsState()
-    val visualizerFrame by app.audioSpectrumSink.visualizerFrame.collectAsState()
     val settings by app.preferences.settingsFlow.collectAsState(initial = AppSettings())
-    val eqState by app.preferences.equalizerFlow.collectAsState(initial = EqualizerState())
 
     val tracks by app.repository.audioTracks.collectAsState()
     val videos by app.repository.videos.collectAsState()
@@ -115,23 +131,10 @@ fun LumaNavHost(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: "splash"
 
-    val mainTabs = setOf(
-        BottomNavTab.HOME.route,
-        BottomNavTab.MUSIC.route,
-        BottomNavTab.VIDEOS.route,
-        BottomNavTab.PLAYLISTS.route,
-        BottomNavTab.SETTINGS.route
-    )
-    val tabOrder = mapOf(
-        BottomNavTab.HOME.route to 0,
-        BottomNavTab.MUSIC.route to 1,
-        BottomNavTab.VIDEOS.route to 2,
-        BottomNavTab.PLAYLISTS.route to 3,
-        BottomNavTab.SETTINGS.route to 4
-    )
-    val showChrome = currentRoute in mainTabs
+    val showChrome = currentRoute in MAIN_TAB_ROUTES
     val effects = LocalLumaEffects.current
     val contentLayer = rememberGraphicsLayer()
+    val recordChromeLayer = showChrome && effects.effectiveBlurLevel > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     LumaBackdrop(
         customBackgroundPath = settings.customBackgroundPath,
@@ -153,12 +156,16 @@ fun LumaNavHost(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .drawWithContent {
-                            contentLayer.record {
-                                this@drawWithContent.drawContent()
-                            }
-                            drawLayer(contentLayer)
-                        }
+                        .then(
+                            if (recordChromeLayer) {
+                                Modifier.drawWithContent {
+                                    contentLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(contentLayer)
+                                }
+                            } else Modifier
+                        )
                 ) {
                     NavHost(
                         navController = navController,
@@ -170,8 +177,8 @@ fun LumaNavHost(
                             } else if (effects.reducedMotion) {
                                 fadeIn(tween(dur))
                             } else {
-                                val fromIdx = tabOrder[initialState.destination.route]
-                                val toIdx = tabOrder[targetState.destination.route]
+                                val fromIdx = TAB_ORDER_MAP[initialState.destination.route]
+                                val toIdx = TAB_ORDER_MAP[targetState.destination.route]
                                 if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
                                     val dir = if (toIdx > fromIdx) 1 else -1
                                     slideInHorizontally(tween(dur, easing = FastOutSlowInEasing)) { dir * it / 6 } +
@@ -189,8 +196,8 @@ fun LumaNavHost(
                             } else if (effects.reducedMotion) {
                                 fadeOut(tween(dur))
                             } else {
-                                val fromIdx = tabOrder[initialState.destination.route]
-                                val toIdx = tabOrder[targetState.destination.route]
+                                val fromIdx = TAB_ORDER_MAP[initialState.destination.route]
+                                val toIdx = TAB_ORDER_MAP[targetState.destination.route]
                                 if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
                                     val dir = if (toIdx > fromIdx) -1 else 1
                                     slideOutHorizontally(tween(dur, easing = FastOutSlowInEasing)) { dir * it / 7 } +
@@ -476,9 +483,16 @@ fun LumaNavHost(
                             else slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(dur))
                         }
                     ) {
+                        DisposableEffect(effects.effectiveVisualizer) {
+                            app.audioSpectrumSink.visualizerActive = effects.effectiveVisualizer
+                            onDispose {
+                                app.audioSpectrumSink.visualizerActive = false
+                            }
+                        }
                         ExpandedPlayerScreen(
                             playbackState = playbackState,
-                            visualizerFrame = visualizerFrame,
+                            progressFlow = app.playbackController.progressState,
+                            visualizerFrameFlow = app.audioSpectrumSink.visualizerFrame,
                             visualizerMode = settings.visualizerMode,
                             isFavorite = playbackState.currentMediaId?.let { favoriteIds.contains(it) } == true,
                             lyrics = currentLyrics,
@@ -509,6 +523,7 @@ fun LumaNavHost(
                         VideoPlayerScreen(
                             player = app.playbackController.playerInstance,
                             playbackState = playbackState,
+                            progressFlow = app.playbackController.progressState,
                             onBack = { navController.popBackStack() },
                             onMinimizeToAudio = {
                                 app.playbackController.setVideoMinimizedToAudio(true)
@@ -533,6 +548,7 @@ fun LumaNavHost(
                     }
 
                     composable("equalizer") {
+                        val eqState by app.preferences.equalizerFlow.collectAsState(initial = EqualizerState())
                         EqualizerScreen(
                             state = eqState,
                             onBack = { navController.popBackStack() },
@@ -554,6 +570,7 @@ fun LumaNavHost(
                         ) {
                             MiniPlayerBar(
                                 playbackState = playbackState,
+                                progressFlow = app.playbackController.progressState,
                                 onOpenPlayer = {
                                     if (playbackState.currentKind == MediaKind.VIDEO && !playbackState.videoMinimizedToAudio) {
                                         navController.navigate("video_player")

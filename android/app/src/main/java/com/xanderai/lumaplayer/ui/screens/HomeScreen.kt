@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,13 +50,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
+import coil.size.Scale
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
@@ -100,7 +104,15 @@ fun HomeScreen(
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
     val listState = rememberLazyListState()
-    val featuredRecents = if (recentTracks.isNotEmpty()) recentTracks.take(10) else tracks.take(10)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val videoThumbW = remember(density) { with(density) { 160.dp.roundToPx() } }
+    val videoThumbH = remember(density) { with(density) { 96.dp.roundToPx() } }
+    val featuredRecents = remember(recentTracks, tracks) {
+        if (recentTracks.isNotEmpty()) recentTracks.take(10) else tracks.take(10)
+    }
+    val recentVideos = remember(videos) { videos.take(10) }
+    val topPlaylists = remember(playlists) { playlists.take(4) }
 
     if (!permissionState.hasAnyAccess && permissionState.promptCompleted) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -150,7 +162,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Top Brand Bar
-        item {
+        item(key = "home_brand_bar", contentType = "header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -194,18 +206,24 @@ fun HomeScreen(
         }
 
         // Quick Action Shortcuts (non-duplicate utility tools & deep actions)
-        item {
-            val shortcuts = listOf(
-                Triple("Cola (${playbackState.queue.size})", Icons.Rounded.QueueMusic, onNavigateQueue),
-                Triple("Ecualizador", Icons.Rounded.Equalizer, onNavigateEqualizer),
-                Triple("Favoritos ($favoriteCount)", Icons.Rounded.Favorite, onNavigateMusic),
-                Triple("Explorar", Icons.Rounded.Explore, onOpenSearch)
-            )
+        item(key = "home_shortcuts", contentType = "shortcuts") {
+            val shortcuts = remember(playbackState.queue.size, favoriteCount) {
+                listOf(
+                    Triple("Cola (${playbackState.queue.size})", Icons.Rounded.QueueMusic, onNavigateQueue),
+                    Triple("Ecualizador", Icons.Rounded.Equalizer, onNavigateEqualizer),
+                    Triple("Favoritos ($favoriteCount)", Icons.Rounded.Favorite, onNavigateMusic),
+                    Triple("Explorar", Icons.Rounded.Explore, onOpenSearch)
+                )
+            }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(shortcuts) { (label, icon, action) ->
+                items(
+                    items = shortcuts,
+                    key = { it.first },
+                    contentType = { "shortcut_pill" }
+                ) { (label, icon, action) ->
                     LiquidGlassCard(
                         cornerRadius = 16.dp,
                         tier = LumaGlassTier.ROW,
@@ -256,7 +274,7 @@ fun HomeScreen(
         }
 
         // Hero Now Playing Card
-        item {
+        item(key = "home_hero_now_playing", contentType = "hero") {
             val heroTitle = playbackState.currentTitle.ifBlank {
                 tracks.firstOrNull()?.title ?: "Explora tu biblioteca"
             }
@@ -289,7 +307,8 @@ fun HomeScreen(
                         artUri = heroArt,
                         title = heroTitle,
                         modifier = Modifier.size(84.dp),
-                        cornerRadius = 18.dp
+                        cornerRadius = 18.dp,
+                        targetSizeDp = 84.dp
                     )
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -353,7 +372,7 @@ fun HomeScreen(
         }
 
         // Recientes Carousel
-        item {
+        item(key = "home_recents_section", contentType = "recents") {
             Column {
                 SectionHeader(
                     title = "Recientes",
@@ -379,7 +398,11 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(featuredRecents) { idx, track ->
+                        itemsIndexed(
+                            items = featuredRecents,
+                            key = { _, t -> "recent_${t.id}" },
+                            contentType = { _, _ -> "recent_track" }
+                        ) { idx, track ->
                             Column(
                                 modifier = Modifier
                                     .width(126.dp)
@@ -390,7 +413,8 @@ fun HomeScreen(
                                     artUri = track.albumArtUri,
                                     title = track.title,
                                     modifier = Modifier.size(126.dp),
-                                    cornerRadius = 18.dp
+                                    cornerRadius = 18.dp,
+                                    targetSizeDp = 126.dp
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
@@ -416,8 +440,8 @@ fun HomeScreen(
         }
 
         // Vídeos locales Carousel
-        if (videos.isNotEmpty()) {
-            item {
+        if (recentVideos.isNotEmpty()) {
+            item(key = "home_videos_section", contentType = "videos") {
                 Column {
                     SectionHeader(
                         title = "Vídeos recientes",
@@ -429,7 +453,23 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(videos.take(10), key = { "home_vid_${it.id}" }) { video ->
+                        items(
+                            items = recentVideos,
+                            key = { "home_vid_${it.id}" },
+                            contentType = { "recent_video" }
+                        ) { video ->
+                            val videoReq = remember(context, video.contentUri, videoThumbW, videoThumbH) {
+                                ImageRequest.Builder(context)
+                                    .data(video.contentUri)
+                                    .videoFrameMillis(1500)
+                                    .size(videoThumbW, videoThumbH)
+                                    .scale(Scale.FILL)
+                                    .allowRgb565(true)
+                                    .crossfade(false)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .build()
+                            }
                             LiquidGlassCard(
                                 cornerRadius = 18.dp,
                                 onClick = { onPlayVideo(video) },
@@ -445,11 +485,7 @@ fun HomeScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         AsyncImage(
-                                            model = ImageRequest.Builder(LocalContext.current)
-                                                .data(video.contentUri)
-                                                .videoFrameMillis(1500)
-                                                .crossfade(palette.animationsEnabled)
-                                                .build(),
+                                            model = videoReq,
                                             contentDescription = video.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -492,7 +528,7 @@ fun HomeScreen(
         }
 
         // Tus Playlists
-        item {
+        item(key = "home_playlists_section", contentType = "playlists") {
             Column {
                 SectionHeader(
                     title = "Tus playlists",
@@ -505,6 +541,7 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LiquidGlassCard(
+                        tier = LumaGlassTier.ROW,
                         onClick = onNavigateMusic
                     ) {
                         Row(
@@ -552,8 +589,11 @@ fun HomeScreen(
                         }
                     }
 
-                    playlists.take(4).forEach { playlist ->
-                        LiquidGlassCard(onClick = { onOpenPlaylist(playlist.id) }) {
+                    topPlaylists.forEach { playlist ->
+                        LiquidGlassCard(
+                            tier = LumaGlassTier.ROW,
+                            onClick = { onOpenPlaylist(playlist.id) }
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -564,7 +604,8 @@ fun HomeScreen(
                                     artUri = playlist.tracks.firstOrNull()?.albumArtUri,
                                     title = playlist.name,
                                     modifier = Modifier.size(48.dp),
-                                    cornerRadius = 14.dp
+                                    cornerRadius = 14.dp,
+                                    targetSizeDp = 48.dp
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {

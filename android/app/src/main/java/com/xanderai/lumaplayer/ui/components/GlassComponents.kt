@@ -63,6 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -83,6 +85,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,16 +99,20 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Scale
+import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.VisualizerMode
 import com.xanderai.lumaplayer.playback.AudioVisualizerFrame
@@ -113,6 +120,7 @@ import com.xanderai.lumaplayer.ui.theme.LocalLumaBackdropLayer
 import com.xanderai.lumaplayer.ui.theme.LocalLumaContentLayer
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
@@ -125,10 +133,10 @@ enum class LumaGlassTier(
     val frostAlphaBoost: Float,
     val shadowDp: Float
 ) {
-    ROW(baseBlurDp = 0f, frostAlphaBoost = 0f, shadowDp = 5f),
-    CARD(baseBlurDp = 18f, frostAlphaBoost = 0.04f, shadowDp = 12f),
-    DOCK(baseBlurDp = 28f, frostAlphaBoost = 0.08f, shadowDp = 18f),
-    MODAL(baseBlurDp = 34f, frostAlphaBoost = 0.12f, shadowDp = 24f)
+    ROW(baseBlurDp = 0f, frostAlphaBoost = 0f, shadowDp = 0f),
+    CARD(baseBlurDp = 18f, frostAlphaBoost = 0.04f, shadowDp = 10f),
+    DOCK(baseBlurDp = 28f, frostAlphaBoost = 0.08f, shadowDp = 16f),
+    MODAL(baseBlurDp = 34f, frostAlphaBoost = 0.12f, shadowDp = 22f)
 }
 
 class LumaHapticsController(
@@ -184,10 +192,11 @@ fun LumaBackdrop(
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
+    val context = LocalContext.current
     val backdropLayer = rememberGraphicsLayer()
 
     val transition = rememberInfiniteTransition(label = "luma_waves")
-    val drift by transition.animateFloat(
+    val driftState = transition.animateFloat(
         initialValue = 0f,
         targetValue = if (effects.effectiveDynamicBg && effects.effectiveAnimations) 1f else 0f,
         animationSpec = infiniteRepeatable(
@@ -208,18 +217,46 @@ fun LumaBackdrop(
         palette.orbTwo
     }
 
-    val animatedOrbA by animateColorAsState(
+    val animatedOrbAState = animateColorAsState(
         targetValue = targetOrbA,
         animationSpec = tween(durationMillis = effects.duration(1150)),
         label = "orb_a_color"
     )
-    val animatedOrbB by animateColorAsState(
+    val animatedOrbBState = animateColorAsState(
         targetValue = targetOrbB,
         animationSpec = tween(durationMillis = effects.duration(1250)),
         label = "orb_b_color"
     )
 
-    val bgFile = customBackgroundPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    val bgFile = remember(customBackgroundPath) {
+        customBackgroundPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    }
+    val bgGradientBrush = remember(palette.backgroundTop, palette.backgroundMid, palette.backgroundBottom) {
+        Brush.verticalGradient(
+            colors = listOf(
+                palette.backgroundTop,
+                palette.backgroundMid,
+                palette.backgroundBottom
+            )
+        )
+    }
+    val brightnessFilter = remember(backgroundBrightness) {
+        ColorFilter.colorMatrix(
+            ColorMatrix().apply {
+                setToScale(backgroundBrightness, backgroundBrightness, backgroundBrightness, 1f)
+            }
+        )
+    }
+    val bgImageRequest = remember(context, bgFile, effects.effectiveAnimations) {
+        bgFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .crossfade(effects.effectiveAnimations)
+                .allowRgb565(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Layer 0: Recorded live backdrop (photo + animated color orbs) used for real card blur refraction
@@ -232,29 +269,14 @@ fun LumaBackdrop(
                     }
                     drawLayer(backdropLayer)
                 }
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            palette.backgroundTop,
-                            palette.backgroundMid,
-                            palette.backgroundBottom
-                        )
-                    )
-                )
+                .background(bgGradientBrush)
         ) {
-            if (bgFile != null) {
-                val brightnessMatrix = ColorMatrix().apply {
-                    setToScale(backgroundBrightness, backgroundBrightness, backgroundBrightness, 1f)
-                }
+            if (bgImageRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(bgFile)
-                        .crossfade(effects.effectiveAnimations)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build(),
+                    model = bgImageRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    colorFilter = ColorFilter.colorMatrix(brightnessMatrix),
+                    colorFilter = brightnessFilter,
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
@@ -263,40 +285,48 @@ fun LumaBackdrop(
                             } else Modifier
                         )
                 )
+                val dimColor = remember(palette.isDark, backgroundDim) {
+                    if (palette.isDark) {
+                        Color.Black.copy(alpha = backgroundDim.coerceIn(0.08f, 0.88f))
+                    } else {
+                        Color.White.copy(alpha = (backgroundDim * 0.72f).coerceIn(0.05f, 0.75f))
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            if (palette.isDark) {
-                                Color.Black.copy(alpha = backgroundDim.coerceIn(0.08f, 0.88f))
-                            } else {
-                                Color.White.copy(alpha = (backgroundDim * 0.72f).coerceIn(0.05f, 0.75f))
-                            }
-                        )
+                        .background(dimColor)
                 )
             }
 
             if (effects.effectiveDynamicBg) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val drift = driftState.value
+                    val orbA = animatedOrbAState.value
+                    val orbB = animatedOrbBState.value
                     val w = size.width
                     val h = size.height
+                    val centerA = Offset(w * (0.20f + drift * 0.24f), h * 0.16f)
+                    val radiusA = w * 0.78f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(animatedOrbA, Color.Transparent),
-                            center = Offset(w * (0.20f + drift * 0.24f), h * 0.16f),
-                            radius = w * 0.78f
+                            colors = listOf(orbA, Color.Transparent),
+                            center = centerA,
+                            radius = radiusA
                         ),
-                        center = Offset(w * (0.20f + drift * 0.24f), h * 0.16f),
-                        radius = w * 0.78f
+                        center = centerA,
+                        radius = radiusA
                     )
+                    val centerB = Offset(w * (0.84f - drift * 0.2f), h * 0.74f)
+                    val radiusB = w * 0.82f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(animatedOrbB, Color.Transparent),
-                            center = Offset(w * (0.84f - drift * 0.2f), h * 0.74f),
-                            radius = w * 0.82f
+                            colors = listOf(orbB, Color.Transparent),
+                            center = centerB,
+                            radius = radiusB
                         ),
-                        center = Offset(w * (0.84f - drift * 0.2f), h * 0.74f),
-                        radius = w * 0.82f
+                        center = centerB,
+                        radius = radiusB
                     )
                 }
             }
@@ -315,88 +345,112 @@ fun LiquidGlassCard(
     strong: Boolean = false,
     tier: LumaGlassTier = LumaGlassTier.CARD,
     useContentBackdrop: Boolean = (tier == LumaGlassTier.DOCK || tier == LumaGlassTier.MODAL),
+    enableBackdropBlur: Boolean = (tier == LumaGlassTier.DOCK || tier == LumaGlassTier.MODAL || strong),
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
-    val backdropLayer = if (useContentBackdrop) {
+    val backdropLayer = if (!enableBackdropBlur) {
+        null
+    } else if (useContentBackdrop) {
         LocalLumaContentLayer.current ?: LocalLumaBackdropLayer.current
     } else {
         LocalLumaBackdropLayer.current
     }
 
-    val shape = RoundedCornerShape(cornerRadius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val blurDp = (tier.baseBlurDp * effects.effectiveBlurLevel).coerceAtLeast(0f)
+    val canRealBlur = enableBackdropBlur && backdropLayer != null && blurDp >= 1f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed && onClick != null && effects.effectiveAnimations) 0.972f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "card_press_scale"
-    )
+    val bgBrush = remember(palette, strong, tier) {
+        val topAlphaBoost = if (strong) 0.10f else tier.frostAlphaBoost
+        val legacyBoost = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0.14f else 0f
+        val topGlass = if (strong) {
+            palette.glassSurfaceStrong.copy(
+                alpha = (palette.glassSurfaceStrong.alpha + legacyBoost).coerceAtMost(0.95f)
+            )
+        } else {
+            palette.glassSurface.copy(
+                alpha = (palette.glassSurface.alpha + topAlphaBoost + legacyBoost).coerceAtMost(0.94f)
+            )
+        }
+        val bottomGlass = palette.glassSurface.copy(
+            alpha = (palette.glassSurface.alpha + legacyBoost * 0.6f).coerceAtMost(0.92f)
+        )
+        Brush.verticalGradient(colors = listOf(topGlass, bottomGlass))
+    }
+
+    val specularBrush = remember(palette, effects.effectiveLighting) {
+        if (effects.effectiveLighting) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.56f),
+                    Color.White.copy(alpha = if (palette.isDark) 0.04f else 0.14f),
+                    Color.Transparent,
+                    palette.accentSecondary.copy(alpha = if (palette.isDark) 0.09f else 0.10f)
+                )
+            )
+        } else {
+            null
+        }
+    }
+
+    val borderStroke = remember(palette, effects.effectiveLighting) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    palette.glassHighlightBorder.copy(alpha = if (effects.effectiveLighting) 0.85f else 0.4f),
+                    palette.glassSubtleBorder,
+                    palette.accentSecondary.copy(alpha = if (effects.effectiveLighting) 0.34f else 0.16f)
+                )
+            )
+        )
+    }
+
+    val shadowElevation = if (effects.effectiveLighting && tier.shadowDp > 0f) {
+        (tier.shadowDp * (if (palette.isDark) 1f else 0.7f)).dp
+    } else 0.dp
+
+    val interactionSource = if (onClick != null && effects.effectiveAnimations) {
+        remember { MutableInteractionSource() }
+    } else null
+    val isPressed = interactionSource?.collectIsPressedAsState()?.value ?: false
+    val pressScaleState = if (interactionSource != null) {
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.972f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "card_press_scale"
+        )
+    } else null
 
     var rootPosX by remember { mutableFloatStateOf(0f) }
     var rootPosY by remember { mutableFloatStateOf(0f) }
 
-    val blurDp = (tier.baseBlurDp * effects.effectiveBlurLevel).coerceAtLeast(0f)
-    val canRealBlur = backdropLayer != null && blurDp >= 1f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-    val topAlphaBoost = if (strong) 0.10f else tier.frostAlphaBoost
-    val legacyBoost = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0.14f else 0f
-    val topGlass = if (strong) {
-        palette.glassSurfaceStrong.copy(
-            alpha = (palette.glassSurfaceStrong.alpha + legacyBoost).coerceAtMost(0.95f)
-        )
-    } else {
-        palette.glassSurface.copy(
-            alpha = (palette.glassSurface.alpha + topAlphaBoost + legacyBoost).coerceAtMost(0.94f)
-        )
-    }
-    val bottomGlass = palette.glassSurface.copy(
-        alpha = (palette.glassSurface.alpha + legacyBoost * 0.6f).coerceAtMost(0.92f)
-    )
-
-    val bgBrush = Brush.verticalGradient(colors = listOf(topGlass, bottomGlass))
-    val specularBrush = if (effects.effectiveLighting) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.56f),
-                Color.White.copy(alpha = if (palette.isDark) 0.04f else 0.14f),
-                Color.Transparent,
-                palette.accentSecondary.copy(alpha = if (palette.isDark) 0.09f else 0.10f)
-            )
-        )
-    } else {
-        Brush.verticalGradient(colors = listOf(Color.Transparent, Color.Transparent))
-    }
-
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            palette.glassHighlightBorder.copy(alpha = if (effects.effectiveLighting) 0.85f else 0.4f),
-            palette.glassSubtleBorder,
-            palette.accentSecondary.copy(alpha = if (effects.effectiveLighting) 0.34f else 0.16f)
-        )
-    )
-
-    val shadowElevation = if (effects.effectiveLighting) {
-        (tier.shadowDp * (if (palette.isDark) 1f else 0.7f)).dp
-    } else 0.dp
-
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .onGloballyPositioned { coords ->
-                val p = coords.positionInRoot()
-                rootPosX = p.x
-                rootPosY = p.y
-            }
+            .then(
+                if (pressScaleState != null) {
+                    Modifier.graphicsLayer {
+                        val s = pressScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else Modifier
+            )
+            .then(
+                if (canRealBlur) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val p = coords.positionInRoot()
+                        if (rootPosX != p.x) rootPosX = p.x
+                        if (rootPosY != p.y) rootPosY = p.y
+                    }
+                } else Modifier
+            )
             .then(
                 if (shadowElevation > 0.dp) {
                     Modifier.shadow(
@@ -408,17 +462,28 @@ fun LiquidGlassCard(
                 } else Modifier
             )
             .clip(shape)
+            .drawBehind {
+                drawRect(brush = bgBrush)
+                if (specularBrush != null) {
+                    drawRect(brush = specularBrush)
+                }
+            }
+            .border(borderStroke, shape)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick
-                    )
+                    if (interactionSource != null) {
+                        Modifier.clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick
+                        )
+                    } else {
+                        Modifier.clickable(onClick = onClick)
+                    }
                 } else Modifier
             )
     ) {
-        // Real hardware-accelerated blurred refraction of the content behind this panel
+        // Real hardware-accelerated blurred refraction of the content behind hero/dock/modal panels
         if (canRealBlur && backdropLayer != null) {
             Canvas(
                 modifier = Modifier
@@ -432,15 +497,6 @@ fun LiquidGlassCard(
                 }
             }
         }
-
-        // Frosted glass tint, specular highlight, and refractive edge rim
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(bgBrush)
-                .background(specularBrush)
-                .border(BorderStroke(1.dp, borderBrush), shape)
-        )
 
         content()
     }
@@ -487,33 +543,51 @@ fun ArtworkThumbnail(
     artUri: Uri?,
     title: String,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 14.dp
+    cornerRadius: Dp = 14.dp,
+    targetSizeDp: Dp = 72.dp,
+    enableCrossfade: Boolean = false
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val hash = abs(title.ifBlank { "Luma" }.hashCode())
-    val (c1, c2) = FallbackArtPalettes[hash % FallbackArtPalettes.size]
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val targetPx = remember(density, targetSizeDp) {
+        with(density) { targetSizeDp.roundToPx().coerceAtLeast(64) }
+    }
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val (fallbackBrush, borderColor) = remember(title, palette) {
+        val hash = abs(title.ifBlank { "Luma" }.hashCode())
+        val (c1, c2) = FallbackArtPalettes[hash % FallbackArtPalettes.size]
+        val brush = Brush.linearGradient(
+            colors = listOf(c1.copy(alpha = 0.85f), c2.copy(alpha = 0.78f))
+        )
+        brush to palette.glassHighlightBorder.copy(alpha = 0.35f)
+    }
+
+    val imageRequest = remember(context, artUri, targetPx, enableCrossfade, effects.effectiveAnimations) {
+        artUri?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(targetPx)
+                .scale(Scale.FILL)
+                .allowRgb565(true)
+                .crossfade(enableCrossfade && effects.effectiveAnimations)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(c1.copy(alpha = 0.85f), c2.copy(alpha = 0.78f))
-                )
-            )
-            .border(1.dp, palette.glassHighlightBorder.copy(alpha = 0.35f), shape),
+            .background(fallbackBrush)
+            .border(1.dp, borderColor, shape),
         contentAlignment = Alignment.Center
     ) {
-        if (artUri != null) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(artUri)
-                    .crossfade(effects.effectiveAnimations)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
+                model = imageRequest,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -539,6 +613,7 @@ fun ArtworkThumbnail(
 @Composable
 fun MiniPlayerBar(
     playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -550,16 +625,7 @@ fun MiniPlayerBar(
     if (playbackState.currentMediaId == null) return
 
     var verticalDragAccum by remember { mutableFloatStateOf(0f) }
-
     val animDuration = effects.duration(260)
-    val targetProgress = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val smoothProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(durationMillis = if (effects.effectiveAnimations) 200 else 1),
-        label = "mini_player_progress"
-    )
 
     LiquidGlassCard(
         modifier = modifier
@@ -621,7 +687,8 @@ fun MiniPlayerBar(
                             artUri = artUri,
                             title = title,
                             modifier = Modifier.size(44.dp),
-                            cornerRadius = 12.dp
+                            cornerRadius = 12.dp,
+                            targetSizeDp = 44.dp
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -684,24 +751,52 @@ fun MiniPlayerBar(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(palette.glassSubtleBorder)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(smoothProgress)
-                        .height(2.5.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.accentPrimary, palette.accentSecondary)
-                            )
-                        )
-                )
-            }
+            MiniPlayerProgressTrack(
+                progressFlow = progressFlow,
+                fallbackDurationMs = playbackState.durationMs
+            )
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressTrack(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long
+) {
+    val palette = LocalLumaPalette.current
+    val effects = LocalLumaEffects.current
+    val progress by progressFlow.collectAsState()
+    val dur = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val targetProgress = if (dur > 0L) {
+        (progress.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val smoothProgressState = animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = if (effects.effectiveAnimations) 200 else 1),
+        label = "mini_player_progress"
+    )
+    val progressBrush = remember(palette.accentPrimary, palette.accentSecondary) {
+        Brush.horizontalGradient(listOf(palette.accentPrimary, palette.accentSecondary))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .background(palette.glassSubtleBorder)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    scaleX = smoothProgressState.value
+                }
+                .background(progressBrush)
+        )
     }
 }
 
@@ -740,7 +835,7 @@ fun LiquidGlassBottomNav(
                 .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
             val tabWidth = maxWidth / tabs.size
-            val indicatorOffset by animateDpAsState(
+            val indicatorOffsetState = animateDpAsState(
                 targetValue = tabWidth * selectedIndex,
                 animationSpec = if (effects.effectiveAnimations) {
                     spring(
@@ -750,27 +845,29 @@ fun LiquidGlassBottomNav(
                 } else tween(1),
                 label = "nav_indicator_offset"
             )
+            val pillShape = remember { RoundedCornerShape(20.dp) }
+            val pillBrush = remember(palette.accentSecondary, palette.accentPrimary) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        palette.accentSecondary.copy(alpha = 0.28f),
+                        palette.accentPrimary.copy(alpha = 0.18f)
+                    )
+                )
+            }
 
-            // Sliding Liquid Glass selection pill
+            // Sliding Liquid Glass selection pill (layout-deferred offset)
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
+                    .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
                     .width(tabWidth)
                     .height(50.dp)
                     .padding(horizontal = 2.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                palette.accentSecondary.copy(alpha = 0.28f),
-                                palette.accentPrimary.copy(alpha = 0.18f)
-                            )
-                        )
-                    )
+                    .clip(pillShape)
+                    .background(pillBrush)
                     .border(
                         width = 1.dp,
                         color = palette.glassHighlightBorder.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = pillShape
                     )
             )
 

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 import com.xanderai.lumaplayer.data.local.ExcludedPathEntity
 import com.xanderai.lumaplayer.data.local.FavoriteEntity
 import com.xanderai.lumaplayer.data.local.LumaDatabase
@@ -38,6 +39,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class ScanSummary(
     val totalAudio: Int = 0,
     val totalVideos: Int = 0,
@@ -180,6 +182,7 @@ class LumaRepository(
         artworkHydrationJob = bgScope.launch {
             val updated = tracks.toMutableList()
             var changedSinceBatch = 0
+            var firstBatchPublished = false
             for (i in updated.indices) {
                 val track = updated[i]
                 if (track.albumArtUri != null) continue
@@ -193,9 +196,11 @@ class LumaRepository(
                 if (resolved != null) {
                     updated[i] = track.copy(albumArtUri = resolved)
                     changedSinceBatch++
-                    if (changedSinceBatch >= 6) {
+                    val threshold = if (!firstBatchPublished) 12 else 30
+                    if (changedSinceBatch >= threshold) {
                         _audioTracks.value = updated.toList()
                         changedSinceBatch = 0
+                        firstBatchPublished = true
                     }
                 }
             }

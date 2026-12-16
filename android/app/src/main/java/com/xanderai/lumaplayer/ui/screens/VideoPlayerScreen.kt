@@ -40,6 +40,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,16 +60,19 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
     player: Player?,
     playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     onBack: () -> Unit,
     onMinimizeToAudio: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -218,27 +222,11 @@ fun VideoPlayerScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${formatDuration(playbackState.positionMs)} / ${formatDuration(playbackState.durationMs)}",
-                            color = Color.White,
-                            fontSize = 12.sp
-                        )
-                    }
-
-                    val dur = playbackState.durationMs.coerceAtLeast(1L)
-                    Slider(
-                        value = (playbackState.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                        onValueChange = { frac -> onSeekTo((frac * dur).toLong()) },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = palette.accentSecondary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                    VideoProgressSection(
+                        progressFlow = progressFlow,
+                        fallbackDurationMs = playbackState.durationMs,
+                        accentSecondary = palette.accentSecondary,
+                        onSeekTo = onSeekTo
                     )
 
                     Row(
@@ -289,4 +277,38 @@ fun VideoPlayerScreen(
             }
         }
     }
+}
+
+@Composable
+private fun VideoProgressSection(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    accentSecondary: Color,
+    onSeekTo: (Long) -> Unit
+) {
+    val progress by progressFlow.collectAsState()
+    val displayDuration = progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val dur = displayDuration.coerceAtLeast(1L)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "${formatDuration(progress.positionMs)} / ${formatDuration(displayDuration)}",
+            color = Color.White,
+            fontSize = 12.sp
+        )
+    }
+
+    Slider(
+        value = (progress.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+        onValueChange = { frac -> onSeekTo((frac * dur).toLong()) },
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = accentSecondary,
+            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
 }

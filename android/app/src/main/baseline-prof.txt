@@ -1,0 +1,20 @@
+# Luma Player Baseline Profile (ART HRF)
+# Pre-compiles startup, navigation, Liquid Glass rendering, scrolling libraries, and playback paths.
+
+# Application & Activity startup
+Lcom/xanderai/lumaplayer/LumaApplication;
+Lcom/xanderai/lumaplayer/MainActivity;
+HSPLcom/xanderai/lumaplayer/LumaApplication;->**(**)**
+HSPLcom/xanderai/lumaplayer/MainActivity;->**(**)**
+
+# Theme, Liquid Glass UI core, Navigation & Screens
+HSPLcom/xanderai/lumaplayer/ui/theme/**->**(**)**
+HSPLcom/xanderai/lumaplayer/ui/components/**->**(**)**
+HSPLcom/xanderai/lumaplayer/ui/navigation/**->**(**)**
+HSPLcom/xanderai/lumaplayer/ui/screens/**->**(**)**
+
+# Playback & Media pipeline
+HSPLcom/xanderai/lumaplayer/playback/**->**(**)**
+HSPLcom/xanderai/lumaplayer/data/model/**->**(**)**
+HSPLcom/xanderai/lumaplayer/data/repository/**->**(**)**
+HSPLcom/xanderai/lumaplayer/data/preferences/**->**(**)**

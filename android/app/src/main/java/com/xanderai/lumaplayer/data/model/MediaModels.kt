@@ -1,6 +1,7 @@
 package com.xanderai.lumaplayer.data.model
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 
 enum class MediaKind {
     AUDIO,
@@ -74,6 +75,7 @@ enum class SortOrder(val label: String) {
     DATE_ADDED("Fecha")
 }
 
+@Immutable
 data class AudioTrack(
     val id: Long,
     val contentUri: Uri,
@@ -91,6 +93,7 @@ data class AudioTrack(
     val bitrateKbps: Int = 0
 )
 
+@Immutable
 data class VideoItem(
     val id: Long,
     val contentUri: Uri,
@@ -105,6 +108,7 @@ data class VideoItem(
     val mimeType: String = "video/mp4"
 )
 
+@Immutable
 data class AlbumGroup(
     val albumId: Long,
     val name: String,
@@ -113,12 +117,14 @@ data class AlbumGroup(
     val tracks: List<AudioTrack>
 )
 
+@Immutable
 data class ArtistGroup(
     val name: String,
     val tracks: List<AudioTrack>,
     val artUri: Uri?
 )
 
+@Immutable
 data class Playlist(
     val id: Long,
     val name: String,
@@ -126,17 +132,20 @@ data class Playlist(
     val tracks: List<AudioTrack> = emptyList()
 )
 
+@Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String
 )
 
+@Immutable
 data class SleepTimerState(
     val active: Boolean = false,
     val totalMinutes: Int = 0,
     val remainingSeconds: Long = 0L
 )
 
+@Immutable
 data class EqualizerState(
     val enabled: Boolean = true,
     val presetName: String = "Personalizado",
@@ -145,6 +154,13 @@ data class EqualizerState(
     val virtualizerStrength: Int = 300
 )
 
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Immutable
 data class PlaybackUiState(
     val currentMediaId: Long? = null,
     val currentKind: MediaKind = MediaKind.AUDIO,
@@ -164,6 +180,7 @@ data class PlaybackUiState(
     val sleepTimer: SleepTimerState = SleepTimerState()
 )
 
+@Immutable
 data class QueueMediaItem(
     val mediaId: Long,
     val kind: MediaKind,
@@ -174,11 +191,13 @@ data class QueueMediaItem(
     val artUri: Uri?
 )
 
+@Immutable
 data class DuplicateGroup(
     val signature: String,
     val tracks: List<AudioTrack>
 )
 
+@Immutable
 data class MediaPermissionState(
     val audioGranted: Boolean = false,
     val videoGranted: Boolean = false,

@@ -56,6 +56,9 @@ class AudioSpectrumSink : TeeAudioProcessor.AudioBufferSink {
     private val smoothedBands = FloatArray(32) { 0f }
     private var lastEmitNs = 0L
 
+    @Volatile
+    var visualizerActive: Boolean = false
+
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         this.sampleRateHz = sampleRateHz
         this.channelCount = channelCount.coerceAtLeast(1)
@@ -65,6 +68,7 @@ class AudioSpectrumSink : TeeAudioProcessor.AudioBufferSink {
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
+        if (!visualizerActive) return
         val now = System.nanoTime()
         if (now - lastEmitNs < 28_000_000L) return // ~35 FPS UI cap
         lastEmitNs = now

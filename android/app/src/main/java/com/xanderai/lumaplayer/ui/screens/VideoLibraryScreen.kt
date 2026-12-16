@@ -43,14 +43,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
+import coil.size.Scale
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.VideoItem
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
@@ -72,6 +75,9 @@ fun VideoLibraryScreen(
     val palette = LocalLumaPalette.current
     val haptics = rememberLumaHaptics()
     val gridState = rememberLazyGridState()
+    val density = LocalDensity.current
+    val thumbWidthPx = remember(density) { with(density) { 180.dp.roundToPx() } }
+    val thumbHeightPx = remember(thumbWidthPx) { (thumbWidthPx * 10) / 16 }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
@@ -202,90 +208,121 @@ fun VideoLibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filtered, key = { it.id }) { video ->
-                    LiquidGlassCard(
-                        cornerRadius = 20.dp,
-                        onClick = {
+                items(
+                    items = filtered,
+                    key = { it.id },
+                    contentType = { "video_card" }
+                ) { video ->
+                    VideoGridCard(
+                        video = video,
+                        thumbWidthPx = thumbWidthPx,
+                        thumbHeightPx = thumbHeightPx,
+                        onPlayVideo = {
                             haptics.tick()
                             onPlayVideo(video)
-                        },
-                        modifier = Modifier.animateItem()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 10f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.backgroundMid),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Movie,
-                                    contentDescription = video.title,
-                                    tint = palette.textMuted
-                                )
-                                AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(video.contentUri)
-                                        .videoFrameMillis(1500)
-                                        .crossfade(palette.animationsEnabled)
-                                        .build(),
-                                    contentDescription = video.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.58f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Text(
-                                    text = formatDuration(video.durationMs),
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = video.title,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val resLabel = if (video.width > 0 && video.height > 0) {
-                                "${video.width}×${video.height}"
-                            } else "Vídeo"
-                            val mb = video.sizeBytes / (1024.0 * 1024.0)
-                            Text(
-                                text = "$resLabel · ${String.format("%.1f MB", mb)}",
-                                color = palette.textSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
-                    }
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoGridCard(
+    video: VideoItem,
+    thumbWidthPx: Int,
+    thumbHeightPx: Int,
+    onPlayVideo: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val context = LocalContext.current
+    val thumbRequest = remember(context, video.contentUri, thumbWidthPx, thumbHeightPx) {
+        ImageRequest.Builder(context)
+            .data(video.contentUri)
+            .videoFrameMillis(1500)
+            .size(thumbWidthPx, thumbHeightPx)
+            .scale(Scale.FILL)
+            .allowRgb565(true)
+            .crossfade(false)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+    val durationLabel = remember(video.durationMs) { formatDuration(video.durationMs) }
+    val infoLabel = remember(video.width, video.height, video.sizeBytes) {
+        val resLabel = if (video.width > 0 && video.height > 0) "${video.width}×${video.height}" else "Vídeo"
+        val mb = video.sizeBytes / (1024.0 * 1024.0)
+        "$resLabel · ${String.format("%.1f MB", mb)}"
+    }
+
+    LiquidGlassCard(
+        cornerRadius = 20.dp,
+        onClick = onPlayVideo
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.backgroundMid),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Movie,
+                    contentDescription = video.title,
+                    tint = palette.textMuted
+                )
+                AsyncImage(
+                    model = thumbRequest,
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = durationLabel,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = video.title,
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = infoLabel,
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

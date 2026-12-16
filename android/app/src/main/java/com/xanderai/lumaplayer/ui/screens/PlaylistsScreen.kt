@@ -61,6 +61,7 @@ import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
+import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 
@@ -174,13 +175,18 @@ fun PlaylistsScreen(
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(selectedPlaylist.tracks, key = { _, t -> t.id }) { idx, track ->
+                    itemsIndexed(
+                        items = selectedPlaylist.tracks,
+                        key = { _, t -> t.id },
+                        contentType = { _, _ -> "playlist_track_row" }
+                    ) { idx, track ->
                         LiquidGlassCard(
+                            tier = LumaGlassTier.ROW,
                             onClick = {
                                 haptics.tick()
                                 onPlayPlaylist(selectedPlaylist, idx)
                             },
-                            modifier = Modifier.animateItem()
+                            modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -192,7 +198,8 @@ fun PlaylistsScreen(
                                     artUri = track.albumArtUri,
                                     title = track.title,
                                     modifier = Modifier.size(44.dp),
-                                    cornerRadius = 10.dp
+                                    cornerRadius = 10.dp,
+                                    targetSizeDp = 44.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -307,14 +314,18 @@ fun PlaylistsScreen(
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(playlists, key = { it.id }) { playlist ->
+                    items(
+                        items = playlists,
+                        key = { it.id },
+                        contentType = { "playlist_card" }
+                    ) { playlist ->
                         var menuOpen by remember { mutableStateOf(false) }
                         LiquidGlassCard(
+                            tier = LumaGlassTier.ROW,
                             onClick = {
                                 haptics.tick()
                                 onSelectPlaylist(playlist.id)
-                            },
-                            modifier = Modifier.animateItem()
+                            }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -334,7 +345,8 @@ fun PlaylistsScreen(
                                             artUri = playlist.tracks.first().albumArtUri,
                                             title = playlist.name,
                                             modifier = Modifier.fillMaxSize(),
-                                            cornerRadius = 14.dp
+                                            cornerRadius = 14.dp,
+                                            targetSizeDp = 52.dp
                                         )
                                     } else {
                                         Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = palette.accentSecondary)
@@ -363,32 +375,34 @@ fun PlaylistsScreen(
                                     IconButton(onClick = { menuOpen = true }) {
                                         Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = palette.textSecondary)
                                     }
-                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                            text = { Text("Renombrar") },
-                                            onClick = {
-                                                menuOpen = false
-                                                renameTarget = playlist
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.Download, null) },
-                                            text = { Text("Exportar (.json)") },
-                                            onClick = {
-                                                menuOpen = false
-                                                exportTargetPlaylist = playlist
-                                                exportLauncher.launch("${playlist.name}.json")
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                                            text = { Text("Eliminar") },
-                                            onClick = {
-                                                menuOpen = false
-                                                onDeletePlaylist(playlist.id)
-                                            }
-                                        )
+                                    if (menuOpen) {
+                                        DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                                text = { Text("Renombrar") },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    renameTarget = playlist
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                                                text = { Text("Exportar (.json)") },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    exportTargetPlaylist = playlist
+                                                    exportLauncher.launch("${playlist.name}.json")
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                                text = { Text("Eliminar") },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onDeletePlaylist(playlist.id)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -424,7 +438,10 @@ fun PlaylistsScreen(
     }
 
     addTrackTargetPlaylist?.let { target ->
-        val available = allTracks.filter { t -> target.tracks.none { it.id == t.id } }
+        val available = remember(allTracks, target.tracks) {
+            val existingIds = target.tracks.map { it.id }.toSet()
+            allTracks.filter { it.id !in existingIds }
+        }
         AlertDialog(
             onDismissRequest = { addTrackTargetPlaylist = null },
             title = { Text("Añadir a ${target.name}") },
@@ -433,7 +450,11 @@ fun PlaylistsScreen(
                     Text("Todas las canciones de tu biblioteca ya están en esta playlist.")
                 } else {
                     LazyColumn(modifier = Modifier.height(300.dp)) {
-                        items(available, key = { it.id }) { track ->
+                        items(
+                            items = available,
+                            key = { it.id },
+                            contentType = { "available_track_row" }
+                        ) { track ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

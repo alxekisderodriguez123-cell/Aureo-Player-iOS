@@ -4,10 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -66,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,10 +72,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanderai.lumaplayer.data.model.AlbumGroup
@@ -181,6 +180,46 @@ fun MusicLibraryScreen(
             SortOrder.DATE_ADDED -> base.sortedBy { it.dateAddedSec }
         }
         if (sortAscending) sorted else sorted.reversed()
+    }
+
+    val latestFilteredTracks by rememberUpdatedState(filteredTracks)
+    val handleTrackClick: (Int, AudioTrack) -> Unit = remember {
+        { idx, track ->
+            haptics.tick()
+            highlightedTrackId = track.id
+            onPlayTracks(latestFilteredTracks, idx)
+        }
+    }
+    val handleToggleFavorite: (Long) -> Unit = remember(onToggleFavorite) {
+        { id ->
+            haptics.tick()
+            onToggleFavorite(id)
+        }
+    }
+    val handleRequestAddToPlaylist: (AudioTrack) -> Unit = remember {
+        { track -> playlistPickerTrack = track }
+    }
+    val handleShowInfo: (AudioTrack) -> Unit = remember {
+        { track -> infoTrack = track }
+    }
+    val handleEditMetadata: (AudioTrack) -> Unit = remember {
+        { track -> editTrack = track }
+    }
+    val handleChangeCover: (AudioTrack) -> Unit = remember {
+        { track ->
+            coverTargetTrack = track
+            coverPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }
+    }
+    val handleExcludeFolder: (AudioTrack) -> Unit = remember(onExcludeFolder) {
+        { track ->
+            val parent = File(track.filePath).parent
+            if (!parent.isNullOrBlank()) {
+                onExcludeFolder(parent)
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -328,7 +367,7 @@ fun MusicLibraryScreen(
                     .padding(4.dp)
             ) {
                 val tabWidth = maxWidth / tabLabels.size
-                val indicatorOffset by animateDpAsState(
+                val indicatorOffsetState = animateDpAsState(
                     targetValue = tabWidth * selectedTab,
                     animationSpec = if (effects.effectiveAnimations) {
                         spring(
@@ -338,18 +377,20 @@ fun MusicLibraryScreen(
                     } else tween(1),
                     label = "library_tab_indicator"
                 )
+                val tabPillShape = remember { RoundedCornerShape(14.dp) }
+                val tabPillBrush = remember(palette.accentPrimary, palette.accentSecondary) {
+                    Brush.horizontalGradient(
+                        listOf(palette.accentPrimary, palette.accentSecondary.copy(alpha = 0.85f))
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
+                        .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
                         .width(tabWidth)
                         .height(38.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.accentPrimary, palette.accentSecondary.copy(alpha = 0.85f))
-                            )
-                        )
-                        .border(1.dp, palette.glassHighlightBorder.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .clip(tabPillShape)
+                        .background(tabPillBrush)
+                        .border(1.dp, palette.glassHighlightBorder.copy(alpha = 0.4f), tabPillShape)
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
                     tabLabels.forEachIndexed { idx, label ->
@@ -411,37 +452,26 @@ fun MusicLibraryScreen(
                         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(filteredTracks, key = { _, item -> item.id }) { idx, track ->
+                        itemsIndexed(
+                            items = filteredTracks,
+                            key = { _, item -> item.id },
+                            contentType = { _, _ -> "track_row" }
+                        ) { idx, track ->
                             TrackRow(
-                                modifier = Modifier.animateItem(),
+                                index = idx,
                                 track = track,
                                 isPlaying = track.id == currentPlayingId,
                                 isTempHighlighted = track.id == highlightedTrackId,
                                 isFavorite = favoriteIds.contains(track.id),
-                                onClick = {
-                                    haptics.tick()
-                                    highlightedTrackId = track.id
-                                    onPlayTracks(filteredTracks, idx)
-                                },
-                                onToggleFavorite = {
-                                    haptics.impact()
-                                    onToggleFavorite(track.id)
-                                },
-                                onEnqueueNext = { onEnqueueNext(track) },
-                                onEnqueueEnd = { onEnqueueEnd(track) },
-                                onRequestAddToPlaylist = { playlistPickerTrack = track },
-                                onShowInfo = { infoTrack = track },
-                                onEditMetadata = { editTrack = track },
-                                onChangeCover = {
-                                    coverTargetTrack = track
-                                    coverPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                onExcludeFolder = {
-                                    val parent = File(track.filePath).parent
-                                    if (!parent.isNullOrBlank()) onExcludeFolder(parent)
-                                }
+                                onTrackClick = handleTrackClick,
+                                onToggleFavoriteTrack = handleToggleFavorite,
+                                onEnqueueNext = onEnqueueNext,
+                                onEnqueueEnd = onEnqueueEnd,
+                                onRequestAddToPlaylist = handleRequestAddToPlaylist,
+                                onShowInfo = handleShowInfo,
+                                onEditMetadata = handleEditMetadata,
+                                onChangeCover = handleChangeCover,
+                                onExcludeFolder = handleExcludeFolder
                             )
                         }
                     }
@@ -449,11 +479,14 @@ fun MusicLibraryScreen(
             }
 
             1 -> {
-                val filteredAlbums = albums.filter {
-                    searchQuery.isBlank() ||
+                val filteredAlbums = remember(albums, searchQuery) {
+                    if (searchQuery.isBlank()) albums
+                    else albums.filter {
                         it.name.contains(searchQuery, ignoreCase = true) ||
-                        it.artist.contains(searchQuery, ignoreCase = true)
+                            it.artist.contains(searchQuery, ignoreCase = true)
+                    }
                 }
+                val featuredAlbums = remember(filteredAlbums) { filteredAlbums.take(10) }
                 if (filteredAlbums.isEmpty()) {
                     EmptyMediaState(
                         title = "Sin álbumes",
@@ -468,7 +501,11 @@ fun MusicLibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(bottom = 12.dp)
                         ) {
-                            items(filteredAlbums.take(10), key = { "row_${it.albumId}_${it.name}" }) { album ->
+                            items(
+                                items = featuredAlbums,
+                                key = { "row_${it.albumId}_${it.name}" },
+                                contentType = { "album_featured" }
+                            ) { album ->
                                 LiquidGlassCard(
                                     cornerRadius = 18.dp,
                                     onClick = { onPlayTracks(album.tracks, 0) },
@@ -481,7 +518,8 @@ fun MusicLibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(112.dp),
-                                            cornerRadius = 12.dp
+                                            cornerRadius = 12.dp,
+                                            targetSizeDp = 116.dp
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
@@ -511,13 +549,16 @@ fun MusicLibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            items(filteredAlbums, key = { "${it.albumId}_${it.name}" }) { album ->
+                            items(
+                                items = filteredAlbums,
+                                key = { "${it.albumId}_${it.name}" },
+                                contentType = { "album_card" }
+                            ) { album ->
                                 LiquidGlassCard(
                                     onClick = {
                                         haptics.tick()
                                         onPlayTracks(album.tracks, 0)
-                                    },
-                                    modifier = Modifier.animateItem()
+                                    }
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
                                         ArtworkThumbnail(
@@ -526,7 +567,8 @@ fun MusicLibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(132.dp),
-                                            cornerRadius = 14.dp
+                                            cornerRadius = 14.dp,
+                                            targetSizeDp = 140.dp
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Text(
@@ -553,8 +595,9 @@ fun MusicLibraryScreen(
             }
 
             else -> {
-                val filteredArtists = artists.filter {
-                    searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+                val filteredArtists = remember(artists, searchQuery) {
+                    if (searchQuery.isBlank()) artists
+                    else artists.filter { it.name.contains(searchQuery, ignoreCase = true) }
                 }
                 if (filteredArtists.isEmpty()) {
                     EmptyMediaState(
@@ -570,13 +613,16 @@ fun MusicLibraryScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filteredArtists, key = { it.name }) { artist ->
+                        items(
+                            items = filteredArtists,
+                            key = { it.name },
+                            contentType = { "artist_card" }
+                        ) { artist ->
                             LiquidGlassCard(
                                 onClick = {
                                     haptics.tick()
                                     onPlayTracks(artist.tracks, 0)
-                                },
-                                modifier = Modifier.animateItem()
+                                }
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -588,7 +634,8 @@ fun MusicLibraryScreen(
                                         artUri = artist.artUri,
                                         title = artist.name,
                                         modifier = Modifier.size(86.dp),
-                                        cornerRadius = 43.dp
+                                        cornerRadius = 43.dp,
+                                        targetSizeDp = 86.dp
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Text(
@@ -760,53 +807,44 @@ private fun EmptyMediaState(
 @Composable
 private fun TrackRow(
     modifier: Modifier = Modifier,
+    index: Int,
     track: AudioTrack,
     isPlaying: Boolean,
     isTempHighlighted: Boolean,
     isFavorite: Boolean,
-    onClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onEnqueueNext: () -> Unit,
-    onEnqueueEnd: () -> Unit,
-    onRequestAddToPlaylist: () -> Unit,
-    onShowInfo: () -> Unit,
-    onEditMetadata: () -> Unit,
-    onChangeCover: () -> Unit,
-    onExcludeFolder: () -> Unit
+    onTrackClick: (Int, AudioTrack) -> Unit,
+    onToggleFavoriteTrack: (Long) -> Unit,
+    onEnqueueNext: (AudioTrack) -> Unit,
+    onEnqueueEnd: (AudioTrack) -> Unit,
+    onRequestAddToPlaylist: (AudioTrack) -> Unit,
+    onShowInfo: (AudioTrack) -> Unit,
+    onEditMetadata: (AudioTrack) -> Unit,
+    onChangeCover: (AudioTrack) -> Unit,
+    onExcludeFolder: (AudioTrack) -> Unit
 ) {
     val palette = LocalLumaPalette.current
-    val effects = LocalLumaEffects.current
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val favScale by animateFloatAsState(
-        targetValue = if (isFavorite && effects.effectiveAnimations) 1.15f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "row_fav_scale"
-    )
-    val highlightColor by animateColorAsState(
-        targetValue = when {
-            isTempHighlighted -> palette.accentPrimary.copy(alpha = 0.24f)
-            isPlaying -> palette.accentPrimary.copy(alpha = 0.12f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(effects.duration(260)),
-        label = "row_highlight"
-    )
+    val highlightColor = when {
+        isTempHighlighted -> palette.accentPrimary.copy(alpha = 0.24f)
+        isPlaying -> palette.accentPrimary.copy(alpha = 0.12f)
+        else -> Color.Transparent
+    }
+    val durationLabel = remember(track.durationMs) { formatDuration(track.durationMs) }
+    val subtitleLabel = remember(track.artist, track.album) { "${track.artist} · ${track.album}" }
 
     LiquidGlassCard(
         modifier = modifier,
         cornerRadius = 16.dp,
         strong = isPlaying || isTempHighlighted,
         tier = LumaGlassTier.ROW,
-        onClick = onClick
+        enableBackdropBlur = false,
+        onClick = { onTrackClick(index, track) }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(highlightColor)
+                .then(if (highlightColor != Color.Transparent) Modifier.background(highlightColor) else Modifier)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -814,7 +852,8 @@ private fun TrackRow(
                 artUri = track.albumArtUri,
                 title = track.title,
                 modifier = Modifier.size(48.dp),
-                cornerRadius = 12.dp
+                cornerRadius = 12.dp,
+                targetSizeDp = 48.dp
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -827,7 +866,7 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${track.artist} · ${track.album}",
+                    text = subtitleLabel,
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -835,24 +874,19 @@ private fun TrackRow(
                 )
             }
             Text(
-                text = formatDuration(track.durationMs),
+                text = durationLabel,
                 color = palette.textMuted,
                 fontSize = 12.sp
             )
             IconButton(
-                onClick = onToggleFavorite,
+                onClick = { onToggleFavoriteTrack(track.id) },
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos",
                     tint = if (isFavorite) Color(0xFFFF5E9E) else palette.textMuted,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .graphicsLayer {
-                            scaleX = favScale
-                            scaleY = favScale
-                        }
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Box {
@@ -863,67 +897,69 @@ private fun TrackRow(
                         tint = palette.textSecondary
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos") },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleFavorite()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Reproducir a continuación") },
-                        onClick = {
-                            menuExpanded = false
-                            onEnqueueNext()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Añadir a la cola") },
-                        onClick = {
-                            menuExpanded = false
-                            onEnqueueEnd()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Añadir a playlist") },
-                        onClick = {
-                            menuExpanded = false
-                            onRequestAddToPlaylist()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Editar metadatos") },
-                        onClick = {
-                            menuExpanded = false
-                            onEditMetadata()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Cambiar portada") },
-                        onClick = {
-                            menuExpanded = false
-                            onChangeCover()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Información del archivo") },
-                        onClick = {
-                            menuExpanded = false
-                            onShowInfo()
-                        }
-                    )
-                    if (track.filePath.isNotBlank()) {
+                if (menuExpanded) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
                         DropdownMenuItem(
-                            text = { Text("Excluir carpeta") },
+                            text = { Text(if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos") },
                             onClick = {
                                 menuExpanded = false
-                                onExcludeFolder()
+                                onToggleFavoriteTrack(track.id)
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Reproducir a continuación") },
+                            onClick = {
+                                menuExpanded = false
+                                onEnqueueNext(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Añadir a la cola") },
+                            onClick = {
+                                menuExpanded = false
+                                onEnqueueEnd(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Añadir a playlist") },
+                            onClick = {
+                                menuExpanded = false
+                                onRequestAddToPlaylist(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Editar metadatos") },
+                            onClick = {
+                                menuExpanded = false
+                                onEditMetadata(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cambiar portada") },
+                            onClick = {
+                                menuExpanded = false
+                                onChangeCover(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Información del archivo") },
+                            onClick = {
+                                menuExpanded = false
+                                onShowInfo(track)
+                            }
+                        )
+                        if (track.filePath.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Excluir carpeta") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onExcludeFolder(track)
+                                }
+                            )
+                        }
                     }
                 }
             }

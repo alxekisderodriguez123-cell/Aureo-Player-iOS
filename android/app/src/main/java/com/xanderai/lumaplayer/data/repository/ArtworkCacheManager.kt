@@ -77,12 +77,16 @@ class ArtworkCacheManager(private val context: Context) {
             }
 
             if (bitmap != null) {
-                runCatching {
-                    FileOutputStream(cached).use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
-                    }
-                    bitmap.recycle()
-                    return@withPermit cached.toUri()
+                try {
+                    val saved = runCatching {
+                        FileOutputStream(cached).use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (saved) return@withPermit cached.toUri()
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
                 }
             }
 
@@ -128,37 +132,40 @@ class ArtworkCacheManager(private val context: Context) {
         if (artUri == null) return@withContext null
         runCatching {
             context.contentResolver.openInputStream(artUri)?.use { stream ->
-                val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                val bmp = BitmapFactory.decodeStream(stream, null, opts) ?: return@use null
-                val w = bmp.width
-                val h = bmp.height
-                if (w <= 0 || h <= 0) {
-                    bmp.recycle()
-                    return@use null
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = 16
+                    inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                var r1 = 0L; var g1 = 0L; var b1 = 0L; var c1 = 0L
-                var r2 = 0L; var g2 = 0L; var b2 = 0L; var c2 = 0L
-                for (y in 0 until h step 2) {
-                    for (x in 0 until w step 2) {
-                        val px = bmp.getPixel(x, y)
-                        val r = android.graphics.Color.red(px)
-                        val g = android.graphics.Color.green(px)
-                        val b = android.graphics.Color.blue(px)
-                        if (y < h / 2) {
-                            r1 += r; g1 += g; b1 += b; c1++
-                        } else {
-                            r2 += r; g2 += g; b2 += b; c2++
+                val bmp = BitmapFactory.decodeStream(stream, null, opts) ?: return@use null
+                try {
+                    val w = bmp.width
+                    val h = bmp.height
+                    if (w <= 0 || h <= 0) return@use null
+                    var r1 = 0L; var g1 = 0L; var b1 = 0L; var c1 = 0L
+                    var r2 = 0L; var g2 = 0L; var b2 = 0L; var c2 = 0L
+                    for (y in 0 until h step 2) {
+                        for (x in 0 until w step 2) {
+                            val px = bmp.getPixel(x, y)
+                            val r = android.graphics.Color.red(px)
+                            val g = android.graphics.Color.green(px)
+                            val b = android.graphics.Color.blue(px)
+                            if (y < h / 2) {
+                                r1 += r; g1 += g; b1 += b; c1++
+                            } else {
+                                r2 += r; g2 += g; b2 += b; c2++
+                            }
                         }
                     }
+                    val topColor = if (c1 > 0) {
+                        Color((r1 / c1).toInt(), (g1 / c1).toInt(), (b1 / c1).toInt())
+                    } else Color(0xFF3FA9FF)
+                    val bottomColor = if (c2 > 0) {
+                        Color((r2 / c2).toInt(), (g2 / c2).toInt(), (b2 / c2).toInt())
+                    } else Color(0xFF6A4CFF)
+                    topColor to bottomColor
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
                 }
-                bmp.recycle()
-                val topColor = if (c1 > 0) {
-                    Color((r1 / c1).toInt(), (g1 / c1).toInt(), (b1 / c1).toInt())
-                } else Color(0xFF3FA9FF)
-                val bottomColor = if (c2 > 0) {
-                    Color((r2 / c2).toInt(), (g2 / c2).toInt(), (b2 / c2).toInt())
-                } else Color(0xFF6A4CFF)
-                topColor to bottomColor
             }
         }.getOrNull()
     }
@@ -276,7 +283,10 @@ class ArtworkCacheManager(private val context: Context) {
         while (maxSide / sampleSize > maxDim) {
             sampleSize *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 }

@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,6 +95,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xanderai.lumaplayer.data.model.LyricLine
+import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.RepeatMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
@@ -107,11 +109,13 @@ import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun ExpandedPlayerScreen(
     playbackState: PlaybackUiState,
-    visualizerFrame: AudioVisualizerFrame,
+    progressFlow: StateFlow<PlaybackProgress>,
+    visualizerFrameFlow: StateFlow<AudioVisualizerFrame>,
     visualizerMode: VisualizerMode,
     isFavorite: Boolean,
     lyrics: List<LyricLine>,
@@ -139,10 +143,6 @@ fun ExpandedPlayerScreen(
     var coverExpanded by remember { mutableStateOf(false) }
     var swipeOffset by remember { mutableFloatStateOf(0f) }
     var swipeDirection by remember { mutableIntStateOf(1) } // 1 = next (R->L), -1 = prev (L->R)
-
-    // Smooth seek tracking to eliminate slider stutter
-    var isSeeking by remember { mutableStateOf(false) }
-    var seekFraction by remember { mutableFloatStateOf(0f) }
 
     // Favorite spring pop state
     var favPulse by remember { mutableStateOf(false) }
@@ -225,10 +225,6 @@ fun ExpandedPlayerScreen(
     )
 
     val gestureThreshold = effects.gestureSensitivity.thresholdPx
-    val trackDuration = playbackState.durationMs.coerceAtLeast(1L)
-    val liveSliderPos = if (isSeeking) seekFraction else {
-        (playbackState.positionMs.toFloat() / trackDuration.toFloat()).coerceIn(0f, 1f)
-    }
 
     Column(
         modifier = Modifier
@@ -305,29 +301,14 @@ fun ExpandedPlayerScreen(
                         )
                     }
                 } else {
-                    val activeIdx = lyrics.indexOfLast { it.timeMs <= playbackState.positionMs }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        itemsIndexed(lyrics) { idx, line ->
-                            val isCurrent = idx == activeIdx
-                            Text(
-                                text = line.text,
-                                color = if (isCurrent) palette.accentSecondary else palette.textMuted,
-                                fontSize = if (isCurrent) 20.sp else 16.sp,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        haptics.tick()
-                                        onSeekTo(line.timeMs)
-                                    }
-                            )
+                    ExpandedLyricsList(
+                        lyrics = lyrics,
+                        progressFlow = progressFlow,
+                        onSeekTo = { timeMs ->
+                            haptics.tick()
+                            onSeekTo(timeMs)
                         }
-                    }
+                    )
                 }
             }
         } else {
@@ -428,7 +409,9 @@ fun ExpandedPlayerScreen(
                             artUri = artUri,
                             title = title,
                             modifier = Modifier.fillMaxSize(),
-                            cornerRadius = 30.dp
+                            cornerRadius = 30.dp,
+                            targetSizeDp = 320.dp,
+                            enableCrossfade = true
                         )
                         Box(
                             modifier = Modifier
@@ -472,8 +455,8 @@ fun ExpandedPlayerScreen(
                             .fillMaxSize()
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        AudioVisualizerCanvas(
-                            frame = visualizerFrame,
+                        ExpandedAudioVisualizer(
+                            visualizerFrameFlow = visualizerFrameFlow,
                             mode = visualizerMode,
                             isPlaying = playbackState.isPlaying,
                             modifier = Modifier.fillMaxSize()
@@ -558,31 +541,11 @@ fun ExpandedPlayerScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Slider(
-            value = liveSliderPos,
-            onValueChange = { frac ->
-                isSeeking = true
-                seekFraction = frac
-            },
-            onValueChangeFinished = {
-                onSeekTo((seekFraction * trackDuration).toLong())
-                isSeeking = false
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = palette.accentSecondary,
-                inactiveTrackColor = palette.glassSubtleBorder
-            ),
-            modifier = Modifier.fillMaxWidth()
+        ExpandedSeekBarSection(
+            progressFlow = progressFlow,
+            fallbackDurationMs = playbackState.durationMs,
+            onSeekTo = onSeekTo
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            val displayMs = if (isSeeking) (seekFraction * trackDuration).toLong() else playbackState.positionMs
-            Text(formatDuration(displayMs), color = palette.textMuted, fontSize = 12.sp)
-            Text(formatDuration(playbackState.durationMs), color = palette.textMuted, fontSize = 12.sp)
-        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -810,7 +773,9 @@ fun ExpandedPlayerScreen(
                             .fillMaxWidth()
                             .aspectRatio(1f)
                             .shadow(28.dp, RoundedCornerShape(32.dp), ambientColor = animatedGlowColor),
-                        cornerRadius = 32.dp
+                        cornerRadius = 32.dp,
+                        targetSizeDp = 360.dp,
+                        enableCrossfade = true
                     )
                     Text(
                         text = playbackState.currentTitle,
@@ -942,4 +907,98 @@ fun SleepTimerDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ExpandedAudioVisualizer(
+    visualizerFrameFlow: StateFlow<AudioVisualizerFrame>,
+    mode: VisualizerMode,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val frame by visualizerFrameFlow.collectAsState()
+    AudioVisualizerCanvas(
+        frame = frame,
+        mode = mode,
+        isPlaying = isPlaying,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ExpandedSeekBarSection(
+    progressFlow: StateFlow<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    onSeekTo: (Long) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val progress by progressFlow.collectAsState()
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekFraction by remember { mutableFloatStateOf(0f) }
+
+    val totalMs = (progress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs).coerceAtLeast(1L)
+    val liveSliderPos = if (isSeeking) seekFraction else {
+        (progress.positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    Slider(
+        value = liveSliderPos,
+        onValueChange = { frac ->
+            isSeeking = true
+            seekFraction = frac
+        },
+        onValueChangeFinished = {
+            onSeekTo((seekFraction * totalMs).toLong())
+            isSeeking = false
+        },
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = palette.accentSecondary,
+            inactiveTrackColor = palette.glassSubtleBorder
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val displayMs = if (isSeeking) (seekFraction * totalMs).toLong() else progress.positionMs
+        Text(formatDuration(displayMs), color = palette.textMuted, fontSize = 12.sp)
+        Text(formatDuration(totalMs.takeIf { fallbackDurationMs > 0L || progress.durationMs > 0L } ?: 0L), color = palette.textMuted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ExpandedLyricsList(
+    lyrics: List<LyricLine>,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onSeekTo: (Long) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val progress by progressFlow.collectAsState()
+    val activeIdx = lyrics.indexOfLast { it.timeMs <= progress.positionMs }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        itemsIndexed(
+            items = lyrics,
+            key = { idx, line -> "${idx}_${line.timeMs}" },
+            contentType = { _, _ -> "lyric_line" }
+        ) { idx, line ->
+            val isCurrent = idx == activeIdx
+            Text(
+                text = line.text,
+                color = if (isCurrent) palette.accentSecondary else palette.textMuted,
+                fontSize = if (isCurrent) 20.sp else 16.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSeekTo(line.timeMs) }
+            )
+        }
+    }
 }

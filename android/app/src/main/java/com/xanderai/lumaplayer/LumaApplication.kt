@@ -1,6 +1,12 @@
 package com.xanderai.lumaplayer
 
 import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.VideoFrameDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.xanderai.lumaplayer.data.local.LumaDatabase
 import com.xanderai.lumaplayer.data.preferences.LumaPreferences
 import com.xanderai.lumaplayer.data.repository.ArtworkCacheManager
@@ -10,7 +16,7 @@ import com.xanderai.lumaplayer.playback.AudioSpectrumSink
 import com.xanderai.lumaplayer.playback.EqualizerManager
 import com.xanderai.lumaplayer.playback.PlaybackController
 
-class LumaApplication : Application() {
+class LumaApplication : Application(), ImageLoaderFactory {
 
     lateinit var database: LumaDatabase
         private set
@@ -39,5 +45,28 @@ class LumaApplication : Application() {
         audioSpectrumSink = AudioSpectrumSink()
         equalizerManager = EqualizerManager()
         playbackController = PlaybackController(this, repository, preferences)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_image_cache"))
+                    .maxSizeBytes(96L * 1024L * 1024L)
+                    .build()
+            }
+            .components {
+                add(VideoFrameDecoder.Factory())
+            }
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .allowRgb565(true)
+            .respectCacheHeaders(false)
+            .crossfade(false)
+            .build()
     }
 }
