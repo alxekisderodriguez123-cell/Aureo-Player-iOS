@@ -24,7 +24,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachPointerEvent
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -198,8 +197,7 @@ fun ExpandedPlayerScreen(
         animationSpec = tween(colorAnimDur),
         label = "dyn_title_tint"
     )
-
-    // Favorite spring pop state
+        // Favorite spring pop state
     var favPulse by remember { mutableStateOf(false) }
     LaunchedEffect(favPulse) {
         if (favPulse) {
@@ -398,7 +396,7 @@ fun ExpandedPlayerScreen(
                 ) {
                     if (lyrics.isEmpty()) {
                         Box(
-                            modifier = Modifier
+                                                        modifier = Modifier
                                 .fillMaxSize()
                                 .pointerInput(gestureThreshold) {
                                     var dragY = 0f
@@ -455,7 +453,7 @@ fun ExpandedPlayerScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .pointerInput(playbackState.currentMediaId, gestureThreshold) {
-                            awaitEachPointerEventScope {
+                            awaitPointerEventScope {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val touchSlop = viewConfiguration.touchSlop
                                 var accumX = 0f
@@ -1397,8 +1395,8 @@ private fun ExpandedLyricsList(
                                         fontWeight = if (reached) FontWeight.ExtraBold else FontWeight.SemiBold
                                     )
                                 ) {
-                                    append(word.text)
-                                }
+                                    append(word.text)  
+                                          }
                                 if (wIdx < line.words.lastIndex) append(" ")
                             }
                         }
@@ -1460,4 +1458,4 @@ private fun ExpandedLyricsList(
             }
         }
     }
-}
+}                          
