@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -34,6 +35,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Movie
@@ -64,6 +67,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +80,7 @@ import coil.request.videoFrameMillis
 import coil.size.Scale
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.VideoItem
+import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
 import com.xanderai.lumaplayer.ui.components.DragPositionBadge
@@ -83,6 +88,8 @@ import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
 import com.xanderai.lumaplayer.ui.components.PinchZoomOverlayBadge
+import com.xanderai.lumaplayer.ui.components.YouTubeFallbackConfirmDialog
+import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
 import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
@@ -114,7 +121,9 @@ fun VideoLibraryScreen(
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRefresh: () -> Unit,
-    onPlayVideo: (VideoItem) -> Unit
+    onPlayVideo: (VideoItem) -> Unit,
+    youtubeFallbackMode: YouTubeFallbackSearchMode = YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH,
+    onSearchYouTubeFallback: (String) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -129,6 +138,7 @@ fun VideoLibraryScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var zoomFeedbackLabel by remember { mutableStateOf<String?>(null) }
+    var pendingYouTubeFallbackQuery by remember { mutableStateOf<String?>(null) }
     val columns = videosZoomColumns.coerceIn(1, 3)
 
     LaunchedEffect(zoomFeedbackLabel, pinchController.isPinching) {
@@ -149,6 +159,16 @@ fun VideoLibraryScreen(
     }
     var draggableVideos by remember(filtered) { mutableStateOf(filtered) }
     val featuredVideos = remember(draggableVideos) { draggableVideos.take(8) }
+
+    val triggerYouTubeFallbackIfNeeded: () -> Unit = {
+        val clean = searchQuery.trim()
+        if (clean.isNotEmpty() && !isScanning && draggableVideos.isEmpty()) {
+            when (youtubeFallbackMode) {
+                YouTubeFallbackSearchMode.AUTOMATIC -> onSearchYouTubeFallback(clean)
+                YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH -> pendingYouTubeFallbackQuery = clean
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -211,6 +231,8 @@ fun VideoLibraryScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { triggerYouTubeFallbackIfNeeded() }),
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = palette.accentPrimary,
@@ -257,18 +279,52 @@ fun VideoLibraryScreen(
                                 modifier = Modifier.size(38.dp)
                             )
                             Text(
-                                text = if (isScanning) "Buscando vídeos locales…" else "No hay vídeos disponibles",
+                                text = when {
+                                    isScanning -> "Buscando vídeos locales…"
+                                    searchQuery.isNotBlank() -> "No se encontraron vídeos locales"
+                                    else -> "No hay vídeos disponibles"
+                                },
                                 color = palette.textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "Cuando guardes archivos de vídeo en el dispositivo aparecerán aquí automáticamente.",
+                                text = if (searchQuery.isNotBlank() && !isScanning) {
+                                    "No hay coincidencias en el almacenamiento interno para «${searchQuery.trim()}»."
+                                } else {
+                                    "Cuando guardes archivos de vídeo en el dispositivo aparecerán aquí automáticamente."
+                                },
                                 color = palette.textSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center
                             )
+                            if (searchQuery.isNotBlank() && !isScanning) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.accentPrimary.copy(alpha = 0.22f))
+                                        .border(
+                                            BorderStroke(1.dp, palette.accentSecondary.copy(alpha = 0.55f)),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable(onClick = triggerYouTubeFallbackIfNeeded)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    YouTubeLogoBadge(width = 24.dp, height = 17.dp)
+                                    Text(
+                                        text = "Buscar «${searchQuery.trim()}» en YouTube",
+                                        color = palette.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             TextButton(onClick = onRefresh) {
                                 Text("Actualizar escaneo", color = palette.accentSecondary)
                             }
@@ -634,6 +690,20 @@ fun VideoLibraryScreen(
                     .padding(top = 8.dp)
             )
         }
+    }
+
+    pendingYouTubeFallbackQuery?.let { fallbackQuery ->
+        YouTubeFallbackConfirmDialog(
+            query = fallbackQuery,
+            isVideoSearch = true,
+            onConfirmSearchYouTube = {
+                pendingYouTubeFallbackQuery = null
+                onSearchYouTubeFallback(fallbackQuery)
+            },
+            onDismiss = {
+                pendingYouTubeFallbackQuery = null
+            }
+        )
     }
 }
 

@@ -17,3 +17,11 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
+
+# Keep YouTube WebView JavascriptInterface bridge methods
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.xanderai.lumaplayer.ui.screens.YouTubeIFrameJsBridge { *; }
+

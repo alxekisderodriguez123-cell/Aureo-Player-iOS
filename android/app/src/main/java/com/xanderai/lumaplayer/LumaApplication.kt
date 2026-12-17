@@ -13,6 +13,10 @@ import com.xanderai.lumaplayer.data.preferences.LumaPreferences
 import com.xanderai.lumaplayer.data.repository.ArtworkCacheManager
 import com.xanderai.lumaplayer.data.repository.LumaRepository
 import com.xanderai.lumaplayer.data.repository.MediaStoreScanner
+import com.xanderai.lumaplayer.data.youtube.StandaloneYouTubeAccountManager
+import com.xanderai.lumaplayer.data.youtube.YouTubeAccountPort
+import com.xanderai.lumaplayer.data.youtube.YouTubeApiService
+import com.xanderai.lumaplayer.data.youtube.YouTubeRepository
 import com.xanderai.lumaplayer.playback.AudioSpectrumSink
 import com.xanderai.lumaplayer.playback.EqualizerManager
 import com.xanderai.lumaplayer.playback.PlaybackController
@@ -37,6 +41,12 @@ class LumaApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var playbackController: PlaybackController
         private set
+    lateinit var youTubeAccountManager: YouTubeAccountPort
+        private set
+    lateinit var youTubeApiService: YouTubeApiService
+        private set
+    lateinit var youTubeRepository: YouTubeRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -49,6 +59,9 @@ class LumaApplication : Application(), ImageLoaderFactory {
         audioSpectrumSink = AudioSpectrumSink()
         equalizerManager = EqualizerManager()
         playbackController = PlaybackController(this, repository, preferences)
+        youTubeAccountManager = StandaloneYouTubeAccountManager()
+        youTubeApiService = YouTubeApiService(this)
+        youTubeRepository = YouTubeRepository(youTubeApiService, youTubeAccountManager)
     }
 
     override fun newImageLoader(): ImageLoader {

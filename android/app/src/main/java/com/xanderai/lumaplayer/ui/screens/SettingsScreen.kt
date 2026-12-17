@@ -109,11 +109,13 @@ import com.xanderai.lumaplayer.data.model.QueueBehavior
 import com.xanderai.lumaplayer.data.model.SleepTimerState
 import com.xanderai.lumaplayer.data.model.ThemeMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
+import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import com.xanderai.lumaplayer.data.preferences.AppSettings
 import com.xanderai.lumaplayer.data.repository.MediaDeleteHelper
 import com.xanderai.lumaplayer.data.repository.ScanSummary
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
+import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
@@ -197,7 +199,8 @@ fun SettingsScreen(
     onRestoreBackup: (RemoteBackupSummary) -> Unit = {},
     onSetAutoBackupEnabled: (Boolean) -> Unit = {},
     onSetAutoBackupWifiOnly: (Boolean) -> Unit = {},
-    onSetAutoBackupFrequency: (BackupFrequency) -> Unit = {}
+    onSetAutoBackupFrequency: (BackupFrequency) -> Unit = {},
+    onSetYouTubeFallbackMode: (YouTubeFallbackSearchMode) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val haptics = rememberLumaHaptics()
@@ -1358,6 +1361,59 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // 4C. BÚSQUEDA ONLINE Y YOUTUBE
+        SectionLabel("Búsqueda online y YouTube")
+
+        LiquidGlassCard(cornerRadius = 22.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    YouTubeLogoBadge(width = 30.dp, height = 21.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Búsqueda alternativa en YouTube",
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Qué hacer cuando una búsqueda en tu biblioteca local no encuentra coincidencias",
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                SegmentedChoiceRow(
+                    options = listOf(
+                        YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH to "Confirmar antes",
+                        YouTubeFallbackSearchMode.AUTOMATIC to "Automática"
+                    ),
+                    selected = settings.youtubeFallbackSearchMode,
+                    onSelect = { mode ->
+                        haptics.tick()
+                        onSetYouTubeFallbackMode(mode)
+                    }
+                )
+
+                Text(
+                    text = settings.youtubeFallbackSearchMode.subtitle,
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
             }
         }
 

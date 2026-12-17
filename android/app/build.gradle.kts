@@ -44,6 +44,19 @@ android {
             "GOOGLE_WEB_CLIENT_ID",
             "\"$webClientId\""
         )
+
+        val youtubeApiKey = (
+            System.getenv("LUMA_YOUTUBE_API_KEY")
+                ?: project.findProperty("LUMA_YOUTUBE_API_KEY") as? String
+            ).orEmpty().trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+
+        buildConfigField(
+            "String",
+            "YOUTUBE_API_KEY",
+            "\"$youtubeApiKey\""
+        )
     }
 
     signingConfigs {

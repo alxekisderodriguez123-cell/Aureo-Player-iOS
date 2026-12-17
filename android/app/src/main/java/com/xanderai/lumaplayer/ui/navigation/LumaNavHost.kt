@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -61,10 +62,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.xanderai.lumaplayer.LumaApplication
 import com.xanderai.lumaplayer.data.backup.DriveAuthOutcome
 import com.xanderai.lumaplayer.data.backup.GoogleSignInOutcome
@@ -94,6 +97,8 @@ import com.xanderai.lumaplayer.ui.screens.SettingsScreen
 import com.xanderai.lumaplayer.ui.screens.SplashScreen
 import com.xanderai.lumaplayer.ui.screens.VideoLibraryScreen
 import com.xanderai.lumaplayer.ui.screens.VideoPlayerScreen
+import com.xanderai.lumaplayer.ui.screens.YouTubePlayerScreen
+import com.xanderai.lumaplayer.ui.screens.YouTubeScreen
 import com.xanderai.lumaplayer.ui.theme.LocalLumaContentLayer
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
@@ -435,6 +440,16 @@ fun LumaNavHost(
     val latestSensitivity by rememberUpdatedState(effects.gestureSensitivity)
     val latestGestureHaptics by rememberUpdatedState(effects.effectiveGestureHaptics)
 
+    val openYouTubeSearch: (String?) -> Unit = { query ->
+        val clean = query?.trim().orEmpty()
+        val route = if (clean.isEmpty()) "youtube" else "youtube?query=${Uri.encode(clean)}"
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    val isFullscreenVideoRoute = currentRoute == "video_player" || currentRoute?.startsWith("youtube_player") == true
+
     LumaBackdrop(
         customBackgroundPath = settings.customBackgroundPath,
         backgroundBlur = settings.backgroundBlur,
@@ -450,7 +465,7 @@ fun LumaNavHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .then(if (currentRoute != "video_player") Modifier.statusBarsPadding() else Modifier)
+                    .then(if (!isFullscreenVideoRoute) Modifier.statusBarsPadding() else Modifier)
             ) {
                 Box(
                     modifier = Modifier
@@ -609,6 +624,7 @@ fun LumaNavHost(
                                 onNavigateQueue = { navController.navigate("queue") },
                                 onNavigateEqualizer = { navController.navigate("equalizer") },
                                 onNavigateSettings = { selectMainTab(BottomNavTab.SETTINGS) },
+                                onNavigateYouTube = { openYouTubeSearch(null) },
                                 onOpenPlayer = {
                                     if (playbackState.currentKind == MediaKind.VIDEO && !playbackState.videoMinimizedToAudio) {
                                         navController.navigate("video_player")
@@ -667,7 +683,9 @@ fun LumaNavHost(
                             },
                             onExcludeFolder = { path ->
                                 scope.launch { app.repository.addExcludedPath(path) }
-                            }
+                            },
+                            youtubeFallbackMode = settings.youtubeFallbackSearchMode,
+                            onSearchYouTubeFallback = { query -> openYouTubeSearch(query) }
                         )
                     }
 
@@ -710,7 +728,9 @@ fun LumaNavHost(
                             },
                             onExcludeFolder = { path ->
                                 scope.launch { app.repository.addExcludedPath(path) }
-                            }
+                            },
+                            youtubeFallbackMode = settings.youtubeFallbackSearchMode,
+                            onSearchYouTubeFallback = { query -> openYouTubeSearch(query) }
                         )
                     }
 
@@ -755,7 +775,9 @@ fun LumaNavHost(
                             },
                             onExcludeFolder = { path ->
                                 scope.launch { app.repository.addExcludedPath(path) }
-                            }
+                            },
+                            youtubeFallbackMode = settings.youtubeFallbackSearchMode,
+                            onSearchYouTubeFallback = { query -> openYouTubeSearch(query) }
                         )
                     }
 
@@ -776,7 +798,9 @@ fun LumaNavHost(
                             onPlayVideo = { video ->
                                 app.playbackController.playVideo(video)
                                 navController.navigate("video_player")
-                            }
+                            },
+                            youtubeFallbackMode = settings.youtubeFallbackSearchMode,
+                            onSearchYouTubeFallback = { query -> openYouTubeSearch(query) }
                         )
                     }
 
@@ -978,6 +1002,9 @@ fun LumaNavHost(
                                         frequency = freq
                                     )
                                 }
+                            },
+                            onSetYouTubeFallbackMode = { mode ->
+                                scope.launch { app.preferences.setYouTubeFallbackSearchMode(mode) }
                             }
                         )
                     }
@@ -1102,6 +1129,49 @@ fun LumaNavHost(
                             onUpdateState = { next ->
                                 scope.launch { app.preferences.saveEqualizerState(next) }
                             }
+                        )
+                    }
+
+                    composable(
+                        route = "youtube?query={query}",
+                        arguments = listOf(
+                            navArgument("query") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val initialQuery = backStackEntry.arguments?.getString("query")
+                        YouTubeScreen(
+                            repository = app.youTubeRepository,
+                            initialQuery = initialQuery,
+                            onBack = { navController.popBackStack() },
+                            onOpenVideo = { videoId ->
+                                navController.navigate("youtube_player/${Uri.encode(videoId)}")
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = "youtube_player/{videoId}",
+                        arguments = listOf(
+                            navArgument("videoId") {
+                                type = NavType.StringType
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val videoId = backStackEntry.arguments?.getString("videoId").orEmpty()
+                        val selectedVideo = remember(videoId) {
+                            app.youTubeRepository.findCachedVideoById(videoId)
+                        }
+                        LaunchedEffect(videoId) {
+                            app.playbackController.pauseForExternalPlayback()
+                        }
+                        YouTubePlayerScreen(
+                            videoId = videoId,
+                            videoItem = selectedVideo,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                 }

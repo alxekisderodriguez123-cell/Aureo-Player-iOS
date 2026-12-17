@@ -44,6 +44,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -99,6 +102,7 @@ import com.xanderai.lumaplayer.data.model.DurationFilter
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.SortOrder
+import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
@@ -108,6 +112,8 @@ import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.PinchZoomOverlayBadge
+import com.xanderai.lumaplayer.ui.components.YouTubeFallbackConfirmDialog
+import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
 import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
@@ -162,7 +168,9 @@ fun MusicLibraryScreen(
     onAddToPlaylist: (Long, Long) -> Unit,
     onUpdateTrackMetadata: (AudioTrack, String, String, String) -> Unit,
     onSetCustomCover: (AudioTrack, Uri) -> Unit,
-    onExcludeFolder: (String) -> Unit
+    onExcludeFolder: (String) -> Unit,
+    youtubeFallbackMode: YouTubeFallbackSearchMode = YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH,
+    onSearchYouTubeFallback: (String) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -220,6 +228,7 @@ fun MusicLibraryScreen(
     var infoTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var editTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var coverTargetTrack by remember { mutableStateOf<AudioTrack?>(null) }
+    var pendingYouTubeFallbackQuery by remember { mutableStateOf<String?>(null) }
 
     val coverPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -450,6 +459,28 @@ fun MusicLibraryScreen(
             }
         }
 
+        val currentMusicTab = if (favoritesOnlyMode) 0 else selectedTab
+        val currentTabHasMatches = when (currentMusicTab) {
+            0 -> draggableTracks.isNotEmpty()
+            1 -> albums.any {
+                searchQuery.isBlank() ||
+                    it.name.contains(searchQuery, ignoreCase = true) ||
+                    it.artist.contains(searchQuery, ignoreCase = true)
+            }
+            else -> artists.any {
+                searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+            }
+        }
+        val triggerYouTubeFallbackIfNeeded: () -> Unit = {
+            val clean = searchQuery.trim()
+            if (clean.isNotEmpty() && !isScanning && !currentTabHasMatches) {
+                when (youtubeFallbackMode) {
+                    YouTubeFallbackSearchMode.AUTOMATIC -> onSearchYouTubeFallback(clean)
+                    YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH -> pendingYouTubeFallbackQuery = clean
+                }
+            }
+        }
+
         if (searchOpen) {
             OutlinedTextField(
                 value = searchQuery,
@@ -474,6 +505,8 @@ fun MusicLibraryScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { triggerYouTubeFallbackIfNeeded() }),
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = palette.accentPrimary,
@@ -675,6 +708,8 @@ fun MusicLibraryScreen(
                                     "Toca el icono de corazón en cualquier canción o en el reproductor para verla aquí."
                                 else -> "No se encontraron pistas que coincidan con tu búsqueda o filtros."
                             },
+                            youtubeSearchQuery = searchQuery.trim().takeIf { it.isNotEmpty() && !isScanning },
+                            onSearchYouTube = triggerYouTubeFallbackIfNeeded,
                             onRefresh = onRefresh
                         )
                     } else {
@@ -888,6 +923,8 @@ fun MusicLibraryScreen(
                         EmptyMediaState(
                             title = "Sin álbumes",
                             subtitle = "Agrega música local o actualiza el escaneo de tu biblioteca.",
+                            youtubeSearchQuery = searchQuery.trim().takeIf { it.isNotEmpty() && !isScanning },
+                            onSearchYouTube = triggerYouTubeFallbackIfNeeded,
                             onRefresh = onRefresh
                         )
                     } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
@@ -1521,6 +1558,8 @@ fun MusicLibraryScreen(
                         EmptyMediaState(
                             title = "Sin artistas",
                             subtitle = "Escanea tu dispositivo para agrupar tus pistas por artista.",
+                            youtubeSearchQuery = searchQuery.trim().takeIf { it.isNotEmpty() && !isScanning },
+                            onSearchYouTube = triggerYouTubeFallbackIfNeeded,
                             onRefresh = onRefresh
                         )
                     } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
@@ -2222,6 +2261,20 @@ fun MusicLibraryScreen(
             }
         )
     }
+
+    pendingYouTubeFallbackQuery?.let { fallbackQuery ->
+        YouTubeFallbackConfirmDialog(
+            query = fallbackQuery,
+            isVideoSearch = false,
+            onConfirmSearchYouTube = {
+                pendingYouTubeFallbackQuery = null
+                onSearchYouTubeFallback(fallbackQuery)
+            },
+            onDismiss = {
+                pendingYouTubeFallbackQuery = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -2269,6 +2322,8 @@ private fun LibraryControlChip(
 private fun EmptyMediaState(
     title: String,
     subtitle: String,
+    youtubeSearchQuery: String? = null,
+    onSearchYouTube: (() -> Unit)? = null,
     onRefresh: () -> Unit
 ) {
     val palette = LocalLumaPalette.current
@@ -2303,6 +2358,32 @@ private fun EmptyMediaState(
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
                 )
+                if (!youtubeSearchQuery.isNullOrBlank() && onSearchYouTube != null) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accentPrimary.copy(alpha = 0.22f))
+                            .border(
+                                BorderStroke(1.dp, palette.accentSecondary.copy(alpha = 0.55f)),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable(onClick = onSearchYouTube)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        YouTubeLogoBadge(width = 24.dp, height = 17.dp)
+                        Text(
+                            text = "Buscar «$youtubeSearchQuery» en YouTube",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 TextButton(onClick = onRefresh) {
                     Text("Volver a escanear", color = palette.accentSecondary)
                 }

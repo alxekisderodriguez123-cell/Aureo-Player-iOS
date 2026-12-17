@@ -22,6 +22,7 @@ import com.xanderai.lumaplayer.data.model.QueueBehavior
 import com.xanderai.lumaplayer.data.model.RepeatMode
 import com.xanderai.lumaplayer.data.model.ThemeMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
+import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -89,7 +90,8 @@ data class AppSettings(
     val driveAuthorized: Boolean = false,
     val autoBackupEnabled: Boolean = false,
     val autoBackupWifiOnly: Boolean = true,
-    val autoBackupFrequency: BackupFrequency = BackupFrequency.DAILY
+    val autoBackupFrequency: BackupFrequency = BackupFrequency.DAILY,
+    val youtubeFallbackSearchMode: YouTubeFallbackSearchMode = YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH
 )
 
 @Immutable
@@ -180,6 +182,7 @@ class LumaPreferences(private val context: Context) {
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
         val AUTO_BACKUP_WIFI_ONLY = booleanPreferencesKey("auto_backup_wifi_only")
         val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
+        val YOUTUBE_FALLBACK_SEARCH_MODE = stringPreferencesKey("youtube_fallback_search_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -272,7 +275,12 @@ class LumaPreferences(private val context: Context) {
             autoBackupWifiOnly = prefs[Keys.AUTO_BACKUP_WIFI_ONLY] ?: true,
             autoBackupFrequency = runCatching {
                 BackupFrequency.valueOf(prefs[Keys.AUTO_BACKUP_FREQUENCY] ?: BackupFrequency.DAILY.name)
-            }.getOrDefault(BackupFrequency.DAILY)
+            }.getOrDefault(BackupFrequency.DAILY),
+            youtubeFallbackSearchMode = runCatching {
+                YouTubeFallbackSearchMode.valueOf(
+                    prefs[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] ?: YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH.name
+                )
+            }.getOrDefault(YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH)
         )
     }
 
@@ -627,6 +635,10 @@ class LumaPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_BACKUP_FREQUENCY] = freq.name }
     }
 
+    suspend fun setYouTubeFallbackSearchMode(mode: YouTubeFallbackSearchMode) {
+        context.dataStore.edit { it[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] = mode.name }
+    }
+
     suspend fun exportSettingsJson(): JSONObject {
         val s = settingsFlow.first()
         return JSONObject().apply {
@@ -678,6 +690,7 @@ class LumaPreferences(private val context: Context) {
             put("resumePlaybackOnStart", s.resumePlaybackOnStart)
             put("queueBehavior", s.queueBehavior.name)
             put("autoScanOnStart", s.autoScanOnStart)
+            put("youtubeFallbackSearchMode", s.youtubeFallbackSearchMode.name)
         }
     }
 
@@ -764,6 +777,9 @@ class LumaPreferences(private val context: Context) {
                     prefs[Keys.QUEUE_BEHAVIOR] = it.name
                 }
                 if (settingsObj.has("autoScanOnStart")) prefs[Keys.AUTO_SCAN] = settingsObj.optBoolean("autoScanOnStart", true)
+                runCatching { YouTubeFallbackSearchMode.valueOf(settingsObj.optString("youtubeFallbackSearchMode")) }.getOrNull()?.let {
+                    prefs[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] = it.name
+                }
             }
 
             if (!restoredBackgroundPath.isNullOrBlank()) {

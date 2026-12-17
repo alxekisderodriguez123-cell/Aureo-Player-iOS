@@ -437,6 +437,22 @@ class PlaybackController(
         }
     }
 
+    /**
+     * Pauses local Media3 playback before external embedded playback (YouTube),
+     * keeping queue, current track, playback position, and saved session intact.
+     */
+    fun pauseForExternalPlayback() {
+        val controller = mediaController
+        if (controller != null && controller.isPlaying) {
+            controller.pause()
+        } else {
+            LumaMediaService.activePlayer?.let { active ->
+                if (active.isPlaying) active.pause()
+            }
+        }
+        persistSessionSnapshot()
+    }
+
     fun seekNext() {
         val controller = mediaController ?: return
         if (controller.hasNextMediaItem()) {

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -88,6 +89,7 @@ import com.xanderai.lumaplayer.ui.components.LumaLogoMark
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.MissingMediaCategoryBanner
+import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
@@ -119,6 +121,7 @@ fun HomeScreen(
     onNavigateQueue: () -> Unit,
     onNavigateEqualizer: () -> Unit,
     onNavigateSettings: () -> Unit,
+    onNavigateYouTube: () -> Unit = {},
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
@@ -154,7 +157,7 @@ fun HomeScreen(
     }
 
     val showPartialBanner = !permissionState.hasAllAccess && permissionState.promptCompleted
-    val homeHeaderCount = 6 +
+    val homeHeaderCount = 7 +
         (if (showPartialBanner) 1 else 0) +
         (if (featuredAlbums.isNotEmpty()) 1 else 0) +
         (if (recentVideos.isNotEmpty()) 1 else 0)
@@ -203,15 +206,23 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                IconButton(onClick = {
-                    haptics.tick()
-                    onNavigateSettings()
-                }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Configuración",
-                        tint = palette.textPrimary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        haptics.tick()
+                        onNavigateYouTube()
+                    }) {
+                        YouTubeLogoBadge(width = 24.dp, height = 17.dp)
+                    }
+                    IconButton(onClick = {
+                        haptics.tick()
+                        onNavigateSettings()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Configuración",
+                            tint = palette.textPrimary
+                        )
+                    }
                 }
             }
             MediaPermissionExplanatoryView(
@@ -279,6 +290,7 @@ fun HomeScreen(
         item(key = "home_shortcuts", contentType = "shortcuts") {
             val shortcuts = remember(playbackState.queue.size, favoriteCount) {
                 listOf(
+                    Triple("YouTube", Icons.Rounded.PlayCircle, onNavigateYouTube),
                     Triple("Cola (${playbackState.queue.size})", Icons.Rounded.QueueMusic, onNavigateQueue),
                     Triple("Ecualizador", Icons.Rounded.Equalizer, onNavigateEqualizer),
                     Triple("Favoritos ($favoriteCount)", Icons.Rounded.Favorite, onNavigateFavorites),
@@ -437,6 +449,50 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // YouTube Online Search & Playback Card
+        item(key = "home_youtube_card", contentType = "youtube_entry") {
+            LiquidGlassCard(
+                tier = LumaGlassTier.ROW,
+                onClick = {
+                    haptics.tick()
+                    onNavigateYouTube()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    YouTubeLogoBadge(width = 36.dp, height = 25.dp)
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "YouTube",
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Buscar y reproducir música y vídeos online",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Abrir YouTube",
+                        tint = palette.textMuted
+                    )
                 }
             }
         }

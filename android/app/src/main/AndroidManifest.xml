@@ -16,7 +16,7 @@
         android:name="android.permission.MANAGE_MEDIA"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- Red (sólo para cuentas de Google y copias de seguridad en Google Drive) -->
+    <!-- Red (cuentas de Google, Google Drive y búsqueda/reproducción online en YouTube) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
