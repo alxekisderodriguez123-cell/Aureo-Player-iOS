@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Lyrics
@@ -135,6 +136,12 @@ fun SettingsScreen(
     onSetTransitionSpeed: (Float) -> Unit = {},
     onSetCoverFlowPerspective: (Float) -> Unit = {},
     onSetCardScale: (Float) -> Unit = {},
+    onSetVerticalStackEnabled: (Boolean) -> Unit = {},
+    onSetVerticalStackPerspective: (Float) -> Unit = {},
+    onSetVerticalStackCardScale: (Float) -> Unit = {},
+    onSetVerticalStackOverlap: (Float) -> Unit = {},
+    onSetVerticalStackSpeed: (Float) -> Unit = {},
+    onSetVerticalStackMotionIntensity: (MotionIntensity) -> Unit = {},
     onSetPinchZoomEnabled: (Boolean) -> Unit = {},
     onSetReactiveBackgroundEnabled: (Boolean) -> Unit = {},
     onSetDynamicColorsEnabled: (Boolean) -> Unit = {},
@@ -426,7 +433,6 @@ fun SettingsScreen(
                         onSelect = { style ->
                             haptics.tick()
                             onSetLibraryViewStyle(style)
-                            onSetCoverFlowEnabled(style == LibraryViewStyle.COVER_FLOW)
                         }
                     )
                     Text(
@@ -467,6 +473,81 @@ fun SettingsScreen(
                         valueRange = 0.55f..1.50f,
                         onValueChange = onSetTransitionSpeed
                     )
+                }
+
+                // Independent Vertical 3D Stack Carousel controls
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Layers,
+                    title = "Carrusel vertical 3D",
+                    subtitle = "Tarjetas apiladas y superpuestas con perspectiva 3D e inercia natural",
+                    checked = settings.verticalStackEnabled,
+                    onCheckedChange = {
+                        haptics.tick()
+                        onSetVerticalStackEnabled(it)
+                    }
+                )
+
+                if (settings.verticalStackEnabled) {
+                    LiquidGlassCard(
+                        cornerRadius = 16.dp,
+                        tier = LumaGlassTier.ROW,
+                        enableBackdropBlur = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SettingsSliderRow(
+                                label = "Intensidad de profundidad y perspectiva",
+                                valueLabel = "${(settings.verticalStackPerspective * 100).toInt()}%",
+                                value = settings.verticalStackPerspective,
+                                valueRange = 0.25f..1.45f,
+                                onValueChange = onSetVerticalStackPerspective
+                            )
+                            SettingsSliderRow(
+                                label = "Escala de las tarjetas",
+                                valueLabel = "${(settings.verticalStackCardScale * 100).toInt()}%",
+                                value = settings.verticalStackCardScale,
+                                valueRange = 0.85f..1.20f,
+                                onValueChange = onSetVerticalStackCardScale
+                            )
+                            SettingsSliderRow(
+                                label = "Grado de superposición",
+                                valueLabel = "${(settings.verticalStackOverlap * 100).toInt()}%",
+                                value = settings.verticalStackOverlap,
+                                valueRange = 0f..0.75f,
+                                onValueChange = onSetVerticalStackOverlap
+                            )
+                            SettingsSliderRow(
+                                label = "Velocidad de animaciones",
+                                valueLabel = "${String.format("%.1f", settings.verticalStackSpeed)}×",
+                                value = settings.verticalStackSpeed,
+                                valueRange = 0.55f..1.50f,
+                                onValueChange = onSetVerticalStackSpeed
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Intensidad del movimiento",
+                                    color = palette.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                SegmentedChoiceRow(
+                                    options = MotionIntensity.entries.map { it to it.label },
+                                    selected = settings.verticalStackMotionIntensity,
+                                    onSelect = {
+                                        haptics.tick()
+                                        onSetVerticalStackMotionIntensity(it)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 SettingsToggleRow(

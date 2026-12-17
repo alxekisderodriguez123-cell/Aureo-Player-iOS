@@ -50,6 +50,12 @@ data class AppSettings(
     val transitionSpeed: Float = 1.0f,
     val coverFlowPerspective: Float = 0.78f,
     val cardScale: Float = 1.0f,
+    val verticalStackEnabled: Boolean = false,
+    val verticalStackPerspective: Float = 0.85f,
+    val verticalStackCardScale: Float = 1.0f,
+    val verticalStackOverlap: Float = 0.34f,
+    val verticalStackSpeed: Float = 1.0f,
+    val verticalStackMotionIntensity: MotionIntensity = MotionIntensity.FULL,
     val pinchZoomEnabled: Boolean = true,
     val songsZoomLevel: Int = 1,
     val albumsZoomColumns: Int = 2,
@@ -111,6 +117,12 @@ class LumaPreferences(private val context: Context) {
         val TRANSITION_SPEED = floatPreferencesKey("transition_speed")
         val COVER_FLOW_PERSPECTIVE = floatPreferencesKey("cover_flow_perspective")
         val CARD_SCALE = floatPreferencesKey("card_scale")
+        val VERTICAL_STACK_ENABLED = booleanPreferencesKey("vertical_stack_enabled")
+        val VERTICAL_STACK_PERSPECTIVE = floatPreferencesKey("vertical_stack_perspective")
+        val VERTICAL_STACK_CARD_SCALE = floatPreferencesKey("vertical_stack_card_scale")
+        val VERTICAL_STACK_OVERLAP = floatPreferencesKey("vertical_stack_overlap")
+        val VERTICAL_STACK_SPEED = floatPreferencesKey("vertical_stack_speed")
+        val VERTICAL_STACK_MOTION_INTENSITY = stringPreferencesKey("vertical_stack_motion_intensity")
         val PINCH_ZOOM_ENABLED = booleanPreferencesKey("pinch_zoom_enabled")
         val SONGS_ZOOM_LEVEL = intPreferencesKey("songs_zoom_level")
         val ALBUMS_ZOOM_COLUMNS = intPreferencesKey("albums_zoom_columns")
@@ -175,16 +187,35 @@ class LumaPreferences(private val context: Context) {
             gestureSensitivity = runCatching {
                 GestureSensitivity.valueOf(prefs[Keys.GESTURE_SENSITIVITY] ?: GestureSensitivity.MEDIUM.name)
             }.getOrDefault(GestureSensitivity.MEDIUM),
-            coverFlowEnabled = prefs[Keys.COVER_FLOW_ENABLED] ?: true,
             libraryViewStyle = runCatching {
                 val raw = prefs[Keys.LIBRARY_VIEW_STYLE]
-                if (raw != null) LibraryViewStyle.valueOf(raw)
-                else if (prefs[Keys.COVER_FLOW_ENABLED] == false) LibraryViewStyle.TRADITIONAL
-                else LibraryViewStyle.COVER_FLOW
+                if (!raw.isNullOrBlank()) {
+                    LibraryViewStyle.valueOf(raw)
+                } else if (prefs[Keys.COVER_FLOW_ENABLED] == false) {
+                    LibraryViewStyle.TRADITIONAL
+                } else {
+                    LibraryViewStyle.COVER_FLOW
+                }
             }.getOrDefault(LibraryViewStyle.COVER_FLOW),
+            coverFlowEnabled = runCatching {
+                val raw = prefs[Keys.LIBRARY_VIEW_STYLE]
+                if (!raw.isNullOrBlank()) {
+                    LibraryViewStyle.valueOf(raw) == LibraryViewStyle.COVER_FLOW
+                } else {
+                    prefs[Keys.COVER_FLOW_ENABLED] ?: true
+                }
+            }.getOrDefault(true),
             transitionSpeed = (prefs[Keys.TRANSITION_SPEED] ?: 1.0f).coerceIn(0.55f, 1.5f),
-            coverFlowPerspective = (prefs[Keys.COVER_FLOW_PERSPECTIVE] ?: 0.78f).coerceIn(0f, 1f),
-            cardScale = (prefs[Keys.CARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.18f),
+            coverFlowPerspective = (prefs[Keys.COVER_FLOW_PERSPECTIVE] ?: 0.78f).coerceIn(0.25f, 1.4f),
+            cardScale = (prefs[Keys.CARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.2f),
+            verticalStackEnabled = prefs[Keys.VERTICAL_STACK_ENABLED] ?: false,
+            verticalStackPerspective = (prefs[Keys.VERTICAL_STACK_PERSPECTIVE] ?: 0.85f).coerceIn(0.25f, 1.45f),
+            verticalStackCardScale = (prefs[Keys.VERTICAL_STACK_CARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.20f),
+            verticalStackOverlap = (prefs[Keys.VERTICAL_STACK_OVERLAP] ?: 0.34f).coerceIn(0f, 0.75f),
+            verticalStackSpeed = (prefs[Keys.VERTICAL_STACK_SPEED] ?: 1.0f).coerceIn(0.55f, 1.50f),
+            verticalStackMotionIntensity = runCatching {
+                MotionIntensity.valueOf(prefs[Keys.VERTICAL_STACK_MOTION_INTENSITY] ?: MotionIntensity.FULL.name)
+            }.getOrDefault(MotionIntensity.FULL),
             pinchZoomEnabled = prefs[Keys.PINCH_ZOOM_ENABLED] ?: true,
             songsZoomLevel = (prefs[Keys.SONGS_ZOOM_LEVEL] ?: 1).coerceIn(0, 2),
             albumsZoomColumns = (prefs[Keys.ALBUMS_ZOOM_COLUMNS] ?: 2).coerceIn(1, 4),
@@ -316,9 +347,16 @@ class LumaPreferences(private val context: Context) {
     }
 
     suspend fun setCoverFlowEnabled(enabled: Boolean) {
-        context.dataStore.edit {
-            it[Keys.COVER_FLOW_ENABLED] = enabled
-            it[Keys.LIBRARY_VIEW_STYLE] = if (enabled) LibraryViewStyle.COVER_FLOW.name else LibraryViewStyle.TRADITIONAL.name
+        context.dataStore.edit { prefs ->
+            prefs[Keys.COVER_FLOW_ENABLED] = enabled
+            val currentStyle = prefs[Keys.LIBRARY_VIEW_STYLE]?.let { raw ->
+                runCatching { LibraryViewStyle.valueOf(raw) }.getOrNull()
+            }
+            if (enabled) {
+                prefs[Keys.LIBRARY_VIEW_STYLE] = LibraryViewStyle.COVER_FLOW.name
+            } else if (currentStyle == null || currentStyle == LibraryViewStyle.COVER_FLOW) {
+                prefs[Keys.LIBRARY_VIEW_STYLE] = LibraryViewStyle.TRADITIONAL.name
+            }
         }
     }
 
@@ -334,11 +372,35 @@ class LumaPreferences(private val context: Context) {
     }
 
     suspend fun setCoverFlowPerspective(value: Float) {
-        context.dataStore.edit { it[Keys.COVER_FLOW_PERSPECTIVE] = value.coerceIn(0f, 1f) }
+        context.dataStore.edit { it[Keys.COVER_FLOW_PERSPECTIVE] = value.coerceIn(0.25f, 1.4f) }
     }
 
     suspend fun setCardScale(value: Float) {
-        context.dataStore.edit { it[Keys.CARD_SCALE] = value.coerceIn(0.85f, 1.18f) }
+        context.dataStore.edit { it[Keys.CARD_SCALE] = value.coerceIn(0.85f, 1.2f) }
+    }
+
+    suspend fun setVerticalStackEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_ENABLED] = enabled }
+    }
+
+    suspend fun setVerticalStackPerspective(value: Float) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_PERSPECTIVE] = value.coerceIn(0.25f, 1.45f) }
+    }
+
+    suspend fun setVerticalStackCardScale(value: Float) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_CARD_SCALE] = value.coerceIn(0.85f, 1.20f) }
+    }
+
+    suspend fun setVerticalStackOverlap(value: Float) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_OVERLAP] = value.coerceIn(0f, 0.75f) }
+    }
+
+    suspend fun setVerticalStackSpeed(speed: Float) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_SPEED] = speed.coerceIn(0.55f, 1.50f) }
+    }
+
+    suspend fun setVerticalStackMotionIntensity(intensity: MotionIntensity) {
+        context.dataStore.edit { it[Keys.VERTICAL_STACK_MOTION_INTENSITY] = intensity.name }
     }
 
     suspend fun setPinchZoomEnabled(enabled: Boolean) {
@@ -418,6 +480,12 @@ class LumaPreferences(private val context: Context) {
             it[Keys.TRANSITION_SPEED] = 1.0f
             it[Keys.COVER_FLOW_PERSPECTIVE] = 0.78f
             it[Keys.CARD_SCALE] = 1.0f
+            it[Keys.VERTICAL_STACK_ENABLED] = false
+            it[Keys.VERTICAL_STACK_PERSPECTIVE] = 0.85f
+            it[Keys.VERTICAL_STACK_CARD_SCALE] = 1.0f
+            it[Keys.VERTICAL_STACK_OVERLAP] = 0.34f
+            it[Keys.VERTICAL_STACK_SPEED] = 1.0f
+            it[Keys.VERTICAL_STACK_MOTION_INTENSITY] = MotionIntensity.FULL.name
             it[Keys.PINCH_ZOOM_ENABLED] = true
             it[Keys.REACTIVE_BG_ENABLED] = true
             it[Keys.DYNAMIC_COLORS_ENABLED] = true

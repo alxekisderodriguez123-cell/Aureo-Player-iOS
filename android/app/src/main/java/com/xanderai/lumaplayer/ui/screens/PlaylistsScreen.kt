@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -97,7 +98,11 @@ import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalStackFocusIndex
 import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalStack3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalStackOverlapSpacing
+import com.xanderai.lumaplayer.ui.components.verticalStackZIndex
 import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
 import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
@@ -262,24 +267,41 @@ fun PlaylistsScreen(
                     )
                 }
             } else {
-                val useVerticalWheel = effects.effectiveVerticalWheel && dragState.draggingKey == null
+                val useVerticalStack = effects.effectiveVerticalStack && dragState.draggingKey == null
+                val useVerticalWheel = !effects.effectiveVerticalStack && effects.effectiveVerticalWheel && dragState.draggingKey == null
                 val snapFling = rememberSnapFlingBehavior(lazyListState = tracksScrollState)
+                val stackFocusedIndex by rememberVerticalStackFocusIndex(tracksScrollState, useVerticalStack)
                 val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(tracksScrollState, useVerticalWheel)
+
+                val trackStackHeight = 162.dp
+                val tracksSpacing by animateDpAsState(
+                    targetValue = if (effects.effectiveVerticalStack) {
+                        verticalStackOverlapSpacing(trackStackHeight, effects.verticalStackOverlap)
+                    } else 8.dp,
+                    animationSpec = tween(effects.verticalStackDuration(220)),
+                    label = "pl_tracks_stack_spacing"
+                )
 
                 LazyColumn(
                     state = tracksScrollState,
                     flingBehavior = if (useVerticalWheel) snapFling else ScrollableDefaults.flingBehavior(),
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (effects.effectiveVerticalStack) 18.dp else 4.dp,
+                        bottom = 158.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(tracksSpacing)
                 ) {
                     itemsIndexed(
                         items = localTracks,
                         key = { _, t -> "pl_track_${t.id}" },
-                        contentType = { _, _ -> "playlist_track_row" }
+                        contentType = { _, _ -> if (effects.effectiveVerticalStack) "playlist_track_stack_card" else "playlist_track_row" }
                     ) { idx, track ->
                         val itemKey = "pl_track_${track.id}"
                         val isDragging = dragState.isDragging(itemKey)
                         val isCurrent = track.id == currentPlayingId
+                        val isStackFocused = useVerticalStack && idx == stackFocusedIndex
                         val isWheelCentered = useVerticalWheel && idx == wheelCenteredIndex
                         val dragScale by animateFloatAsState(
                             targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
@@ -297,9 +319,9 @@ fun PlaylistsScreen(
                         )
 
                         LiquidGlassCard(
-                            cornerRadius = 16.dp,
-                            strong = isCurrent || isDragging || isWheelCentered,
-                            tier = if (isDragging || isWheelCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            cornerRadius = if (effects.effectiveVerticalStack) 22.dp else 16.dp,
+                            strong = isCurrent || isDragging || isWheelCentered || isStackFocused,
+                            tier = if (isDragging || isWheelCentered || isStackFocused) LumaGlassTier.CARD else LumaGlassTier.ROW,
                             enableBackdropBlur = false,
                             onClick = {
                                 if (dragState.draggingKey == null) {
@@ -308,14 +330,34 @@ fun PlaylistsScreen(
                                 }
                             },
                             modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (effects.effectiveVerticalStack) Modifier.height(trackStackHeight) else Modifier)
                                 .then(if (isDragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
-                                .zIndex(verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging))
-                                .verticalWheel3DEffect(
-                                    listState = tracksScrollState,
-                                    itemIndex = idx,
-                                    enabled = useVerticalWheel,
-                                    isDragging = isDragging,
-                                    itemSpacingDp = 8.dp
+                                .zIndex(
+                                    if (effects.effectiveVerticalStack) {
+                                        verticalStackZIndex(idx, stackFocusedIndex, useVerticalStack, isDragging)
+                                    } else {
+                                        verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging)
+                                    }
+                                )
+                                .then(
+                                    if (effects.effectiveVerticalStack) {
+                                        Modifier.verticalStack3DEffect(
+                                            listState = tracksScrollState,
+                                            itemIndex = idx,
+                                            enabled = useVerticalStack,
+                                            isDragging = isDragging,
+                                            overlapFraction = effects.verticalStackOverlap
+                                        )
+                                    } else {
+                                        Modifier.verticalWheel3DEffect(
+                                            listState = tracksScrollState,
+                                            itemIndex = idx,
+                                            enabled = useVerticalWheel,
+                                            isDragging = isDragging,
+                                            itemSpacingDp = 8.dp
+                                        )
+                                    }
                                 )
                                 .graphicsLayer {
                                     translationY += dragState.currentDisplacementFor(itemKey)
@@ -329,7 +371,7 @@ fun PlaylistsScreen(
                                                 if (isDragging) 1.6.dp else 1.2.dp,
                                                 resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.7f)
                                             ),
-                                            RoundedCornerShape(16.dp)
+                                            RoundedCornerShape(if (effects.effectiveVerticalStack) 22.dp else 16.dp)
                                         )
                                     } else Modifier
                                 )
@@ -348,109 +390,246 @@ fun PlaylistsScreen(
                                     )
                                 }
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (rowTint != Color.Transparent) Modifier.background(rowTint) else Modifier)
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .pointerInput(dragState, itemKey) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    dragState.startDrag(itemKey, idx)
-                                                    haptics.tick()
-                                                },
-                                                onDragEnd = { dragState.endDrag() },
-                                                onDragCancel = { dragState.endDrag() },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragState.onDragBy(dragAmount.y)
+                            if (effects.effectiveVerticalStack) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    ArtworkThumbnail(
+                                        artUri = track.albumArtUri,
+                                        title = track.title,
+                                        modifier = Modifier.fillMaxSize(),
+                                        cornerRadius = 22.dp,
+                                        targetSizeDp = 220.dp
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.Black.copy(alpha = 0.25f),
+                                                        Color.Black.copy(alpha = 0.14f),
+                                                        Color.Black.copy(alpha = 0.82f)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.Black.copy(alpha = 0.42f))
+                                                    .pointerInput(dragState, itemKey) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                dragState.startDrag(itemKey, idx)
+                                                                haptics.tick()
+                                                            },
+                                                            onDragEnd = { dragState.endDrag() },
+                                                            onDragCancel = { dragState.endDrag() },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragState.onDragBy(dragAmount.y)
+                                                            }
+                                                        )
+                                                    }
+                                                    .padding(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = "Arrastrar para reordenar",
+                                                    tint = if (isDragging) resolvedAccent else Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (idx > 0) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val ids = localTracks.map { it.id }.toMutableList()
+                                                        val item = ids.removeAt(idx)
+                                                        ids.add(idx - 1, item)
+                                                        onReorderPlaylist(selectedPlaylist.id, ids)
+                                                    },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Subir", tint = Color.White, modifier = Modifier.size(16.dp))
                                                 }
+                                            }
+                                            if (idx < localTracks.lastIndex) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val ids = localTracks.map { it.id }.toMutableList()
+                                                        val item = ids.removeAt(idx)
+                                                        ids.add(idx + 1, item)
+                                                        onReorderPlaylist(selectedPlaylist.id, ids)
+                                                    },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = Color.White, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { onRemoveTrackFromPlaylist(selectedPlaylist.id, track.id) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Quitar", tint = palette.danger, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                color = if (isCurrent) resolvedAccent else Color.White,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = track.artist,
+                                                color = Color.White.copy(alpha = 0.84f),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        .padding(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DragHandle,
-                                        contentDescription = "Arrastrar para reordenar",
-                                        tint = if (isDragging) resolvedAccent else palette.textMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                ArtworkThumbnail(
-                                    artUri = track.albumArtUri,
-                                    title = track.title,
-                                    modifier = Modifier.size(44.dp),
-                                    cornerRadius = 10.dp,
-                                    targetSizeDp = 44.dp
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        color = if (isCurrent) resolvedAccent else palette.textPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = track.artist,
-                                        color = if (isCurrent) resolvedAccent.copy(alpha = 0.8f) else palette.textSecondary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1
-                                    )
-                                }
-                                if (isDragging) {
-                                    DragPositionBadge(
-                                        positionOneBased = idx + 1,
-                                        accentColor = resolvedAccent,
-                                        modifier = Modifier.padding(end = 4.dp)
-                                    )
-                                }
-                                if (isCurrent) {
-                                    MiniEqualizerIndicator(
-                                        isPlaying = isPlayingNow,
-                                        accentColor = resolvedAccent,
-                                        modifier = Modifier.padding(end = 4.dp)
-                                    )
-                                }
-                                if (idx > 0) {
-                                    IconButton(
-                                        onClick = {
-                                            val ids = localTracks.map { it.id }.toMutableList()
-                                            val item = ids.removeAt(idx)
-                                            ids.add(idx - 1, item)
-                                            onReorderPlaylist(selectedPlaylist.id, ids)
-                                        },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Subir", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                                        if (isCurrent) {
+                                            MiniEqualizerIndicator(
+                                                isPlaying = isPlayingNow,
+                                                accentColor = resolvedAccent
+                                            )
+                                        }
                                     }
                                 }
-                                if (idx < localTracks.lastIndex) {
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (rowTint != Color.Transparent) Modifier.background(rowTint) else Modifier)
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .pointerInput(dragState, itemKey) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        dragState.startDrag(itemKey, idx)
+                                                        haptics.tick()
+                                                    },
+                                                    onDragEnd = { dragState.endDrag() },
+                                                    onDragCancel = { dragState.endDrag() },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragState.onDragBy(dragAmount.y)
+                                                    }
+                                                )
+                                            }
+                                            .padding(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DragHandle,
+                                            contentDescription = "Arrastrar para reordenar",
+                                            tint = if (isDragging) resolvedAccent else palette.textMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    ArtworkThumbnail(
+                                        artUri = track.albumArtUri,
+                                        title = track.title,
+                                        modifier = Modifier.size(44.dp),
+                                        cornerRadius = 10.dp,
+                                        targetSizeDp = 44.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            color = if (isCurrent) resolvedAccent else palette.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.artist,
+                                            color = if (isCurrent) resolvedAccent.copy(alpha = 0.8f) else palette.textSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (isDragging) {
+                                        DragPositionBadge(
+                                            positionOneBased = idx + 1,
+                                            accentColor = resolvedAccent,
+                                            modifier = Modifier.padding(end = 4.dp)
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        MiniEqualizerIndicator(
+                                            isPlaying = isPlayingNow,
+                                            accentColor = resolvedAccent,
+                                            modifier = Modifier.padding(end = 4.dp)
+                                        )
+                                    }
+                                    if (idx > 0) {
+                                        IconButton(
+                                            onClick = {
+                                                val ids = localTracks.map { it.id }.toMutableList()
+                                                val item = ids.removeAt(idx)
+                                                ids.add(idx - 1, item)
+                                                onReorderPlaylist(selectedPlaylist.id, ids)
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Subir", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                    if (idx < localTracks.lastIndex) {
+                                        IconButton(
+                                            onClick = {
+                                                val ids = localTracks.map { it.id }.toMutableList()
+                                                val item = ids.removeAt(idx)
+                                                ids.add(idx + 1, item)
+                                                onReorderPlaylist(selectedPlaylist.id, ids)
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
                                     IconButton(
-                                        onClick = {
-                                            val ids = localTracks.map { it.id }.toMutableList()
-                                            val item = ids.removeAt(idx)
-                                            ids.add(idx + 1, item)
-                                            onReorderPlaylist(selectedPlaylist.id, ids)
-                                        },
+                                        onClick = { onRemoveTrackFromPlaylist(selectedPlaylist.id, track.id) },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Quitar", tint = palette.danger, modifier = Modifier.size(17.dp))
                                     }
-                                }
-                                IconButton(
-                                    onClick = { onRemoveTrackFromPlaylist(selectedPlaylist.id, track.id) },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Quitar", tint = palette.danger, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -521,7 +700,7 @@ fun PlaylistsScreen(
                             }
                         }
                     }
-                } else if (effects.effectiveVerticalWheel) {
+                } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
                     val plWheelDragState = rememberLazyListDragReorderState(
                         listState = playlistsWheelState,
                         itemKeyPrefix = "pl_wheel_",
@@ -539,15 +718,37 @@ fun PlaylistsScreen(
                             onSaveCustomOrder("playlists", draggablePlaylists.map { it.id.toString() })
                         }
                     )
-                    val wheelActive = plWheelDragState.draggingKey == null
+                    val useVerticalStack = effects.effectiveVerticalStack
+                    val stackActive = useVerticalStack && plWheelDragState.draggingKey == null
+                    val wheelActive = !useVerticalStack && effects.effectiveVerticalWheel && plWheelDragState.draggingKey == null
+                    val stackFocused by rememberVerticalStackFocusIndex(playlistsWheelState, stackActive)
                     val wheelCentered by rememberVerticalWheelCenteredIndex(playlistsWheelState, wheelActive)
                     val snapFling = rememberSnapFlingBehavior(lazyListState = playlistsWheelState)
 
+                    val targetStackHeight = if (columns == 1) 188.dp else 156.dp
+                    val stackCardHeight by animateDpAsState(
+                        targetValue = targetStackHeight,
+                        animationSpec = tween(effects.verticalStackDuration(240)),
+                        label = "pl_stack_height"
+                    )
+                    val playlistsSpacing by animateDpAsState(
+                        targetValue = if (useVerticalStack) {
+                            verticalStackOverlapSpacing(targetStackHeight, effects.verticalStackOverlap)
+                        } else 10.dp,
+                        animationSpec = tween(effects.verticalStackDuration(220)),
+                        label = "pl_stack_spacing"
+                    )
+
                     LazyColumn(
                         state = playlistsWheelState,
-                        flingBehavior = snapFling,
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        flingBehavior = if (wheelActive) snapFling else ScrollableDefaults.flingBehavior(),
+                        contentPadding = PaddingValues(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = if (useVerticalStack) 18.dp else 6.dp,
+                            bottom = 158.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(playlistsSpacing),
                         modifier = Modifier
                             .fillMaxSize()
                             .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
@@ -574,11 +775,12 @@ fun PlaylistsScreen(
                         itemsIndexed(
                             items = draggablePlaylists,
                             key = { _, p -> "pl_wheel_${p.id}" },
-                            contentType = { _, _ -> "playlist_wheel_card" }
+                            contentType = { _, _ -> if (useVerticalStack) "playlist_stack_card" else "playlist_wheel_card" }
                         ) { idx, playlist ->
                             val itemKey = "pl_wheel_${playlist.id}"
                             var menuOpen by remember { mutableStateOf(false) }
                             val isDragging = plWheelDragState.isDragging(itemKey)
+                            val isStackFocused = stackActive && idx == stackFocused
                             val isWheelCentered = wheelActive && idx == wheelCentered
                             val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
                             val dragScale by animateFloatAsState(
@@ -593,9 +795,9 @@ fun PlaylistsScreen(
                             )
 
                             LiquidGlassCard(
-                                cornerRadius = 18.dp,
-                                strong = hasPlaying || isWheelCentered || isDragging,
-                                tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                cornerRadius = if (useVerticalStack) 24.dp else 18.dp,
+                                strong = hasPlaying || isWheelCentered || isStackFocused || isDragging,
+                                tier = if (isWheelCentered || isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
                                 enableBackdropBlur = false,
                                 onClick = {
                                     if (!pinchController.isClickSuppressed() && plWheelDragState.draggingKey == null) {
@@ -605,17 +807,36 @@ fun PlaylistsScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (useVerticalStack) Modifier.height(stackCardHeight) else Modifier)
                                     .then(
                                         if (isDragging) Modifier
                                         else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                                     )
-                                    .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
-                                    .verticalWheel3DEffect(
-                                        listState = playlistsWheelState,
-                                        itemIndex = idx,
-                                        enabled = wheelActive,
-                                        isDragging = isDragging,
-                                        itemSpacingDp = 10.dp
+                                    .zIndex(
+                                        if (useVerticalStack) {
+                                            verticalStackZIndex(idx, stackFocused, stackActive, isDragging)
+                                        } else {
+                                            verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging)
+                                        }
+                                    )
+                                    .then(
+                                        if (useVerticalStack) {
+                                            Modifier.verticalStack3DEffect(
+                                                listState = playlistsWheelState,
+                                                itemIndex = idx,
+                                                enabled = stackActive,
+                                                isDragging = isDragging,
+                                                overlapFraction = effects.verticalStackOverlap
+                                            )
+                                        } else {
+                                            Modifier.verticalWheel3DEffect(
+                                                listState = playlistsWheelState,
+                                                itemIndex = idx,
+                                                enabled = wheelActive,
+                                                isDragging = isDragging,
+                                                itemSpacingDp = 10.dp
+                                            )
+                                        }
                                     )
                                     .graphicsLayer {
                                         translationY += plWheelDragState.currentDisplacementFor(itemKey)
@@ -629,7 +850,7 @@ fun PlaylistsScreen(
                                                     if (isDragging) 1.6.dp else 1.4.dp,
                                                     resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)
                                                 ),
-                                                RoundedCornerShape(18.dp)
+                                                RoundedCornerShape(if (useVerticalStack) 24.dp else 18.dp)
                                             )
                                         } else Modifier
                                     )
@@ -648,23 +869,172 @@ fun PlaylistsScreen(
                                         )
                                     }
                             ) {
-                                PlaylistListRowContent(
-                                    playlist = playlist,
-                                    thumbSize = thumbSize,
-                                    hasPlaying = hasPlaying,
-                                    isPlayingNow = isPlayingNow,
-                                    resolvedAccent = resolvedAccent,
-                                    dragPosition = if (isDragging) idx + 1 else null,
-                                    menuOpen = menuOpen,
-                                    onToggleMenu = { menuOpen = it },
-                                    onPlay = { onPlayPlaylist(playlist, 0) },
-                                    onRename = { renameTarget = playlist },
-                                    onExport = {
-                                        exportTargetPlaylist = playlist
-                                        exportLauncher.launch("${playlist.name}.json")
-                                    },
-                                    onDelete = { onDeletePlaylist(playlist.id) }
-                                )
+                                if (useVerticalStack) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        if (playlist.tracks.isNotEmpty()) {
+                                            ArtworkThumbnail(
+                                                artUri = playlist.tracks.first().albumArtUri,
+                                                title = playlist.name,
+                                                modifier = Modifier.fillMaxSize(),
+                                                cornerRadius = 24.dp,
+                                                targetSizeDp = 240.dp
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(palette.accentPrimary.copy(alpha = 0.25f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.QueueMusic,
+                                                    contentDescription = null,
+                                                    tint = resolvedAccent,
+                                                    modifier = Modifier.size(48.dp)
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color.Black.copy(alpha = 0.22f),
+                                                            Color.Black.copy(alpha = 0.14f),
+                                                            Color.Black.copy(alpha = 0.80f)
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            } else {
+                                                Spacer(modifier = Modifier.width(1.dp))
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color.Black.copy(alpha = 0.45f))
+                                                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${playlist.tracks.size} canciones",
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onPlayPlaylist(playlist, 0) },
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(Color.Black.copy(alpha = 0.42f))
+                                                ) {
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir", tint = resolvedAccent, modifier = Modifier.size(18.dp))
+                                                }
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { menuOpen = true },
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color.Black.copy(alpha = 0.42f))
+                                                    ) {
+                                                        Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = Color.White, modifier = Modifier.size(17.dp))
+                                                    }
+                                                    if (menuOpen) {
+                                                        DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
+                                                            DropdownMenuItem(
+                                                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                                                text = { Text("Renombrar") },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    renameTarget = playlist
+                                                                }
+                                                            )
+                                                            DropdownMenuItem(
+                                                                leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                                                                text = { Text("Exportar (.json)") },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    exportTargetPlaylist = playlist
+                                                                    exportLauncher.launch("${playlist.name}.json")
+                                                                }
+                                                            )
+                                                            DropdownMenuItem(
+                                                                leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                                                text = { Text("Eliminar") },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    onDeletePlaylist(playlist.id)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = playlist.name,
+                                                color = if (hasPlaying) resolvedAccent else Color.White,
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (hasPlaying) {
+                                                MiniEqualizerIndicator(
+                                                    isPlaying = isPlayingNow,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    PlaylistListRowContent(
+                                        playlist = playlist,
+                                        thumbSize = thumbSize,
+                                        hasPlaying = hasPlaying,
+                                        isPlayingNow = isPlayingNow,
+                                        resolvedAccent = resolvedAccent,
+                                        dragPosition = if (isDragging) idx + 1 else null,
+                                        menuOpen = menuOpen,
+                                        onToggleMenu = { menuOpen = it },
+                                        onPlay = { onPlayPlaylist(playlist, 0) },
+                                        onRename = { renameTarget = playlist },
+                                        onExport = {
+                                            exportTargetPlaylist = playlist
+                                            exportLauncher.launch("${playlist.name}.json")
+                                        },
+                                        onDelete = { onDeletePlaylist(playlist.id) }
+                                    )
+                                }
                             }
                         }
                     }

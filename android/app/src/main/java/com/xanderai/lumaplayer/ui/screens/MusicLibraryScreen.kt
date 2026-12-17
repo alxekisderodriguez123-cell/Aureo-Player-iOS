@@ -87,6 +87,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,7 +115,11 @@ import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalStackFocusIndex
 import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalStack3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalStackOverlapSpacing
+import com.xanderai.lumaplayer.ui.components.verticalStackZIndex
 import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
 import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
@@ -673,15 +678,42 @@ fun MusicLibraryScreen(
                             onRefresh = onRefresh
                         )
                     } else {
-                        val useVerticalWheel = effects.effectiveVerticalWheel && songsDragState.draggingKey == null
+                        val useVerticalStack = effects.effectiveVerticalStack && songsDragState.draggingKey == null
+                        val useVerticalWheel = !effects.effectiveVerticalStack && effects.effectiveVerticalWheel && songsDragState.draggingKey == null
                         val snapFling = rememberSnapFlingBehavior(lazyListState = songsListState)
+                        val stackFocusedIndex by rememberVerticalStackFocusIndex(songsListState, useVerticalStack)
                         val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(songsListState, useVerticalWheel)
+
+                        val targetStackHeight = when (zoomSongs) {
+                            0 -> 158.dp
+                            2 -> 224.dp
+                            else -> 190.dp
+                        }
+                        val stackCardHeight by animateDpAsState(
+                            targetValue = targetStackHeight,
+                            animationSpec = tween(durationMillis = effects.verticalStackDuration(240)),
+                            label = "song_stack_card_height"
+                        )
+                        val songsListSpacing by animateDpAsState(
+                            targetValue = if (effects.effectiveVerticalStack) {
+                                verticalStackOverlapSpacing(targetStackHeight, effects.verticalStackOverlap)
+                            } else {
+                                if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp
+                            },
+                            animationSpec = tween(durationMillis = effects.verticalStackDuration(220)),
+                            label = "songs_list_spacing"
+                        )
 
                         LazyColumn(
                             state = songsListState,
                             flingBehavior = if (useVerticalWheel) snapFling else ScrollableDefaults.flingBehavior(),
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp),
+                            contentPadding = PaddingValues(
+                                start = 18.dp,
+                                end = 18.dp,
+                                top = if (effects.effectiveVerticalStack) 18.dp else 4.dp,
+                                bottom = 158.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(songsListSpacing),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
@@ -722,10 +754,11 @@ fun MusicLibraryScreen(
                             itemsIndexed(
                                 items = draggableTracks,
                                 key = { _, item -> "song_${item.id}" },
-                                contentType = { _, _ -> "track_row" }
+                                contentType = { _, _ -> if (effects.effectiveVerticalStack) "song_stack_card" else "track_row" }
                             ) { idx, track ->
                                 val itemKey = "song_${track.id}"
                                 val isDragging = songsDragState.isDragging(itemKey)
+                                val isStackFocused = useVerticalStack && idx == stackFocusedIndex
                                 val isWheelCentered = useVerticalWheel && idx == wheelCenteredIndex
                                 val dragScale by animateFloatAsState(
                                     targetValue = if (isDragging && effects.effectiveAnimations) 1.03f else 1f,
@@ -733,60 +766,106 @@ fun MusicLibraryScreen(
                                     label = "song_drag_scale"
                                 )
 
-                                TrackRow(
-                                    modifier = Modifier
-                                        .then(
-                                            if (isDragging) Modifier
-                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
-                                        )
-                                        .zIndex(verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging))
-                                        .verticalWheel3DEffect(
-                                            listState = songsListState,
-                                            itemIndex = idx,
-                                            enabled = useVerticalWheel,
-                                            isDragging = isDragging,
-                                            itemSpacingDp = if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp
-                                        )
-                                        .graphicsLayer {
-                                            translationY += songsDragState.currentDisplacementFor(itemKey)
-                                            scaleX *= dragScale
-                                            scaleY *= dragScale
+                                val itemModifier = Modifier
+                                    .then(
+                                        if (isDragging) Modifier
+                                        else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                    )
+                                    .zIndex(
+                                        if (effects.effectiveVerticalStack) {
+                                            verticalStackZIndex(idx, stackFocusedIndex, useVerticalStack, isDragging)
+                                        } else {
+                                            verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging)
                                         }
-                                        .pointerInput(songsDragState, itemKey) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = {
-                                                    songsDragState.startDrag(itemKey, idx)
-                                                    haptics.impact()
-                                                },
-                                                onDragEnd = { songsDragState.endDrag() },
-                                                onDragCancel = { songsDragState.endDrag() },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    songsDragState.onDragBy(dragAmount.y)
-                                                }
+                                    )
+                                    .then(
+                                        if (effects.effectiveVerticalStack) {
+                                            Modifier.verticalStack3DEffect(
+                                                listState = songsListState,
+                                                itemIndex = idx,
+                                                enabled = useVerticalStack,
+                                                isDragging = isDragging,
+                                                overlapFraction = effects.verticalStackOverlap
                                             )
-                                        },
-                                    index = idx,
-                                    positionBadgeNumber = if (isDragging) idx + 1 else null,
-                                    track = track,
-                                    zoomLevel = zoomSongs,
-                                    isCurrentTrack = track.id == currentPlayingId,
-                                    isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
-                                    isWheelCentered = isWheelCentered,
-                                    isDragging = isDragging,
-                                    activeAccent = resolvedAccent,
-                                    isTempHighlighted = track.id == highlightedTrackId,
-                                    isFavorite = favoriteIds.contains(track.id),
-                                    onTrackClick = handleTrackClick,
-                                    onToggleFavoriteTrack = handleToggleFavorite,
-                                    onEnqueueNext = onEnqueueNext,
-                                    onEnqueueEnd = onEnqueueEnd,
-                                    onRequestAddToPlaylist = handleRequestAddToPlaylist,
-                                    onShowInfo = handleShowInfo,
-                                    onEditMetadata = handleEditMetadata,
-                                    onChangeCover = handleChangeCover,
-                                    onExcludeFolder = handleExcludeFolder
-                                )
+                                        } else {
+                                            Modifier.verticalWheel3DEffect(
+                                                listState = songsListState,
+                                                itemIndex = idx,
+                                                enabled = useVerticalWheel,
+                                                isDragging = isDragging,
+                                                itemSpacingDp = if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp
+                                            )
+                                        }
+                                    )
+                                    .graphicsLayer {
+                                        translationY += songsDragState.currentDisplacementFor(itemKey)
+                                        scaleX *= dragScale
+                                        scaleY *= dragScale
+                                    }
+                                    .pointerInput(songsDragState, itemKey) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                songsDragState.startDrag(itemKey, idx)
+                                                haptics.impact()
+                                            },
+                                            onDragEnd = { songsDragState.endDrag() },
+                                            onDragCancel = { songsDragState.endDrag() },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                songsDragState.onDragBy(dragAmount.y)
+                                            }
+                                        )
+                                    }
+
+                                if (effects.effectiveVerticalStack) {
+                                    SongVerticalStackCard(
+                                        modifier = itemModifier,
+                                        index = idx,
+                                        cardHeight = stackCardHeight,
+                                        positionBadgeNumber = if (isDragging) idx + 1 else null,
+                                        track = track,
+                                        isCurrentTrack = track.id == currentPlayingId,
+                                        isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
+                                        isStackFocused = isStackFocused,
+                                        isDragging = isDragging,
+                                        activeAccent = resolvedAccent,
+                                        isTempHighlighted = track.id == highlightedTrackId,
+                                        isFavorite = favoriteIds.contains(track.id),
+                                        onTrackClick = handleTrackClick,
+                                        onToggleFavoriteTrack = handleToggleFavorite,
+                                        onEnqueueNext = onEnqueueNext,
+                                        onEnqueueEnd = onEnqueueEnd,
+                                        onRequestAddToPlaylist = handleRequestAddToPlaylist,
+                                        onShowInfo = handleShowInfo,
+                                        onEditMetadata = handleEditMetadata,
+                                        onChangeCover = handleChangeCover,
+                                        onExcludeFolder = handleExcludeFolder
+                                    )
+                                } else {
+                                    TrackRow(
+                                        modifier = itemModifier,
+                                        index = idx,
+                                        positionBadgeNumber = if (isDragging) idx + 1 else null,
+                                        track = track,
+                                        zoomLevel = zoomSongs,
+                                        isCurrentTrack = track.id == currentPlayingId,
+                                        isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
+                                        isWheelCentered = isWheelCentered,
+                                        isDragging = isDragging,
+                                        activeAccent = resolvedAccent,
+                                        isTempHighlighted = track.id == highlightedTrackId,
+                                        isFavorite = favoriteIds.contains(track.id),
+                                        onTrackClick = handleTrackClick,
+                                        onToggleFavoriteTrack = handleToggleFavorite,
+                                        onEnqueueNext = onEnqueueNext,
+                                        onEnqueueEnd = onEnqueueEnd,
+                                        onRequestAddToPlaylist = handleRequestAddToPlaylist,
+                                        onShowInfo = handleShowInfo,
+                                        onEditMetadata = handleEditMetadata,
+                                        onChangeCover = handleChangeCover,
+                                        onExcludeFolder = handleExcludeFolder
+                                    )
+                                }
                             }
                         }
                     }
@@ -811,7 +890,7 @@ fun MusicLibraryScreen(
                             subtitle = "Agrega música local o actualiza el escaneo de tu biblioteca.",
                             onRefresh = onRefresh
                         )
-                    } else if (effects.effectiveVerticalWheel) {
+                    } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
                         val albumsWheelDragState = rememberLazyListDragReorderState(
                             listState = albumsWheelState,
                             itemKeyPrefix = "alb_wheel_",
@@ -832,15 +911,41 @@ fun MusicLibraryScreen(
                                 onSaveCustomOrder("albums", movedKeys + tail)
                             }
                         )
-                        val wheelActive = albumsWheelDragState.draggingKey == null
+                        val useVerticalStack = effects.effectiveVerticalStack
+                        val stackActive = useVerticalStack && albumsWheelDragState.draggingKey == null
+                        val wheelActive = !useVerticalStack && effects.effectiveVerticalWheel && albumsWheelDragState.draggingKey == null
+                        val stackFocused by rememberVerticalStackFocusIndex(albumsWheelState, stackActive)
                         val wheelCentered by rememberVerticalWheelCenteredIndex(albumsWheelState, wheelActive)
                         val snapFling = rememberSnapFlingBehavior(lazyListState = albumsWheelState)
 
+                        val targetStackHeight = when {
+                            zoomAlbumsCols <= 1 -> 212.dp
+                            zoomAlbumsCols == 2 -> 178.dp
+                            else -> 148.dp
+                        }
+                        val stackCardHeight by animateDpAsState(
+                            targetValue = targetStackHeight,
+                            animationSpec = tween(effects.verticalStackDuration(240)),
+                            label = "alb_stack_height"
+                        )
+                        val albumsListSpacing by animateDpAsState(
+                            targetValue = if (useVerticalStack) {
+                                verticalStackOverlapSpacing(targetStackHeight, effects.verticalStackOverlap)
+                            } else 10.dp,
+                            animationSpec = tween(effects.verticalStackDuration(220)),
+                            label = "alb_stack_spacing"
+                        )
+
                         LazyColumn(
                             state = albumsWheelState,
-                            flingBehavior = snapFling,
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            flingBehavior = if (wheelActive) snapFling else ScrollableDefaults.flingBehavior(),
+                            contentPadding = PaddingValues(
+                                start = 18.dp,
+                                end = 18.dp,
+                                top = if (useVerticalStack) 18.dp else 6.dp,
+                                bottom = 158.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(albumsListSpacing),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
@@ -869,10 +974,11 @@ fun MusicLibraryScreen(
                             itemsIndexed(
                                 items = draggableAlbums,
                                 key = { _, a -> "alb_wheel_${a.albumId}_${a.name}" },
-                                contentType = { _, _ -> "album_wheel_card" }
+                                contentType = { _, _ -> if (useVerticalStack) "album_stack_card" else "album_wheel_card" }
                             ) { idx, album ->
                                 val itemKey = "alb_wheel_${album.albumId}_${album.name}"
                                 val isDragging = albumsWheelDragState.isDragging(itemKey)
+                                val isStackFocused = stackActive && idx == stackFocused
                                 val isWheelCentered = wheelActive && idx == wheelCentered
                                 val hasPlaying = album.tracks.any { it.id == currentPlayingId }
                                 val dragScale by animateFloatAsState(
@@ -891,9 +997,9 @@ fun MusicLibraryScreen(
                                 )
 
                                 LiquidGlassCard(
-                                    cornerRadius = 20.dp,
-                                    strong = hasPlaying || isWheelCentered || isDragging,
-                                    tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    cornerRadius = if (useVerticalStack) 24.dp else 20.dp,
+                                    strong = hasPlaying || isWheelCentered || isStackFocused || isDragging,
+                                    tier = if (isWheelCentered || isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
                                     enableBackdropBlur = false,
                                     onClick = {
                                         if (!pinchController.isClickSuppressed() && albumsWheelDragState.draggingKey == null) {
@@ -904,16 +1010,37 @@ fun MusicLibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .then(
+                                            if (useVerticalStack) Modifier.height(stackCardHeight) else Modifier
+                                        )
+                                        .then(
                                             if (isDragging) Modifier
                                             else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                                         )
-                                        .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
-                                        .verticalWheel3DEffect(
-                                            listState = albumsWheelState,
-                                            itemIndex = idx,
-                                            enabled = wheelActive,
-                                            isDragging = isDragging,
-                                            itemSpacingDp = 10.dp
+                                        .zIndex(
+                                            if (useVerticalStack) {
+                                                verticalStackZIndex(idx, stackFocused, stackActive, isDragging)
+                                            } else {
+                                                verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging)
+                                            }
+                                        )
+                                        .then(
+                                            if (useVerticalStack) {
+                                                Modifier.verticalStack3DEffect(
+                                                    listState = albumsWheelState,
+                                                    itemIndex = idx,
+                                                    enabled = stackActive,
+                                                    isDragging = isDragging,
+                                                    overlapFraction = effects.verticalStackOverlap
+                                                )
+                                            } else {
+                                                Modifier.verticalWheel3DEffect(
+                                                    listState = albumsWheelState,
+                                                    itemIndex = idx,
+                                                    enabled = wheelActive,
+                                                    isDragging = isDragging,
+                                                    itemSpacingDp = 10.dp
+                                                )
+                                            }
                                         )
                                         .graphicsLayer {
                                             translationY += albumsWheelDragState.currentDisplacementFor(itemKey)
@@ -924,7 +1051,7 @@ fun MusicLibraryScreen(
                                             if (hasPlaying || isDragging) {
                                                 Modifier.border(
                                                     BorderStroke(1.5.dp, resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)),
-                                                    RoundedCornerShape(20.dp)
+                                                    RoundedCornerShape(if (useVerticalStack) 24.dp else 20.dp)
                                                 )
                                             } else Modifier
                                         )
@@ -943,49 +1070,133 @@ fun MusicLibraryScreen(
                                             )
                                         }
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        ArtworkThumbnail(
-                                            artUri = album.artUri,
-                                            title = album.name,
-                                            modifier = Modifier.size(thumbSize),
-                                            cornerRadius = 14.dp,
-                                            targetSizeDp = thumbSize
-                                        )
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = album.name,
-                                                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    if (useVerticalStack) {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            ArtworkThumbnail(
+                                                artUri = album.artUri,
+                                                title = album.name,
+                                                modifier = Modifier.fillMaxSize(),
+                                                cornerRadius = 24.dp,
+                                                targetSizeDp = 240.dp
                                             )
-                                            Text(
-                                                text = "${album.artist} · ${album.tracks.size} canciones",
-                                                color = palette.textSecondary,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(
+                                                                Color.Black.copy(alpha = 0.18f),
+                                                                Color.Black.copy(alpha = 0.14f),
+                                                                Color.Black.copy(alpha = 0.80f)
+                                                            )
+                                                        )
+                                                    )
                                             )
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (isDragging) {
+                                                    DragPositionBadge(
+                                                        positionOneBased = idx + 1,
+                                                        accentColor = resolvedAccent
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color.Black.copy(alpha = 0.45f))
+                                                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${album.tracks.size} canciones",
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = album.name,
+                                                        color = if (hasPlaying) resolvedAccent else Color.White,
+                                                        fontSize = 17.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = album.artist,
+                                                        color = Color.White.copy(alpha = 0.82f),
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (hasPlaying) {
+                                                    MiniEqualizerIndicator(
+                                                        isPlaying = isPlayingNow,
+                                                        accentColor = resolvedAccent
+                                                    )
+                                                }
+                                            }
                                         }
-                                        if (isDragging) {
-                                            DragPositionBadge(
-                                                positionOneBased = idx + 1,
-                                                accentColor = resolvedAccent,
-                                                modifier = Modifier.padding(end = 6.dp)
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ArtworkThumbnail(
+                                                artUri = album.artUri,
+                                                title = album.name,
+                                                modifier = Modifier.size(thumbSize),
+                                                cornerRadius = 14.dp,
+                                                targetSizeDp = thumbSize
                                             )
-                                        }
-                                        if (hasPlaying) {
-                                            MiniEqualizerIndicator(
-                                                isPlaying = isPlayingNow,
-                                                accentColor = resolvedAccent
-                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = album.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${album.artist} · ${album.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                )
+                                            }
+                                            if (hasPlaying) {
+                                                MiniEqualizerIndicator(
+                                                    isPlaying = isPlayingNow,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1312,7 +1523,7 @@ fun MusicLibraryScreen(
                             subtitle = "Escanea tu dispositivo para agrupar tus pistas por artista.",
                             onRefresh = onRefresh
                         )
-                    } else if (effects.effectiveVerticalWheel) {
+                    } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
                         val artistsWheelDragState = rememberLazyListDragReorderState(
                             listState = artistsWheelState,
                             itemKeyPrefix = "art_wheel_",
@@ -1333,15 +1544,41 @@ fun MusicLibraryScreen(
                                 onSaveCustomOrder("artists", movedKeys + tail)
                             }
                         )
-                        val wheelActive = artistsWheelDragState.draggingKey == null
+                        val useVerticalStack = effects.effectiveVerticalStack
+                        val stackActive = useVerticalStack && artistsWheelDragState.draggingKey == null
+                        val wheelActive = !useVerticalStack && effects.effectiveVerticalWheel && artistsWheelDragState.draggingKey == null
+                        val stackFocused by rememberVerticalStackFocusIndex(artistsWheelState, stackActive)
                         val wheelCentered by rememberVerticalWheelCenteredIndex(artistsWheelState, wheelActive)
                         val snapFling = rememberSnapFlingBehavior(lazyListState = artistsWheelState)
 
+                        val targetStackHeight = when {
+                            zoomArtistsCols <= 1 -> 196.dp
+                            zoomArtistsCols == 2 -> 164.dp
+                            else -> 138.dp
+                        }
+                        val stackCardHeight by animateDpAsState(
+                            targetValue = targetStackHeight,
+                            animationSpec = tween(effects.verticalStackDuration(240)),
+                            label = "art_stack_height"
+                        )
+                        val artistsListSpacing by animateDpAsState(
+                            targetValue = if (useVerticalStack) {
+                                verticalStackOverlapSpacing(targetStackHeight, effects.verticalStackOverlap)
+                            } else 10.dp,
+                            animationSpec = tween(effects.verticalStackDuration(220)),
+                            label = "art_stack_spacing"
+                        )
+
                         LazyColumn(
                             state = artistsWheelState,
-                            flingBehavior = snapFling,
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            flingBehavior = if (wheelActive) snapFling else ScrollableDefaults.flingBehavior(),
+                            contentPadding = PaddingValues(
+                                start = 18.dp,
+                                end = 18.dp,
+                                top = if (useVerticalStack) 18.dp else 6.dp,
+                                bottom = 158.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(artistsListSpacing),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
@@ -1368,10 +1605,11 @@ fun MusicLibraryScreen(
                             itemsIndexed(
                                 items = draggableArtists,
                                 key = { _, a -> "art_wheel_${a.name}" },
-                                contentType = { _, _ -> "artist_wheel_card" }
+                                contentType = { _, _ -> if (useVerticalStack) "artist_stack_card" else "artist_wheel_card" }
                             ) { idx, artist ->
                                 val itemKey = "art_wheel_${artist.name}"
                                 val isDragging = artistsWheelDragState.isDragging(itemKey)
+                                val isStackFocused = stackActive && idx == stackFocused
                                 val isWheelCentered = wheelActive && idx == wheelCentered
                                 val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
                                 val dragScale by animateFloatAsState(
@@ -1390,9 +1628,9 @@ fun MusicLibraryScreen(
                                 )
 
                                 LiquidGlassCard(
-                                    cornerRadius = 20.dp,
-                                    strong = hasPlaying || isWheelCentered || isDragging,
-                                    tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    cornerRadius = if (useVerticalStack) 24.dp else 20.dp,
+                                    strong = hasPlaying || isWheelCentered || isStackFocused || isDragging,
+                                    tier = if (isWheelCentered || isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
                                     enableBackdropBlur = false,
                                     onClick = {
                                         if (!pinchController.isClickSuppressed() && artistsWheelDragState.draggingKey == null) {
@@ -1403,16 +1641,37 @@ fun MusicLibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .then(
+                                            if (useVerticalStack) Modifier.height(stackCardHeight) else Modifier
+                                        )
+                                        .then(
                                             if (isDragging) Modifier
                                             else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                                         )
-                                        .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
-                                        .verticalWheel3DEffect(
-                                            listState = artistsWheelState,
-                                            itemIndex = idx,
-                                            enabled = wheelActive,
-                                            isDragging = isDragging,
-                                            itemSpacingDp = 10.dp
+                                        .zIndex(
+                                            if (useVerticalStack) {
+                                                verticalStackZIndex(idx, stackFocused, stackActive, isDragging)
+                                            } else {
+                                                verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging)
+                                            }
+                                        )
+                                        .then(
+                                            if (useVerticalStack) {
+                                                Modifier.verticalStack3DEffect(
+                                                    listState = artistsWheelState,
+                                                    itemIndex = idx,
+                                                    enabled = stackActive,
+                                                    isDragging = isDragging,
+                                                    overlapFraction = effects.verticalStackOverlap
+                                                )
+                                            } else {
+                                                Modifier.verticalWheel3DEffect(
+                                                    listState = artistsWheelState,
+                                                    itemIndex = idx,
+                                                    enabled = wheelActive,
+                                                    isDragging = isDragging,
+                                                    itemSpacingDp = 10.dp
+                                                )
+                                            }
                                         )
                                         .graphicsLayer {
                                             translationY += artistsWheelDragState.currentDisplacementFor(itemKey)
@@ -1423,7 +1682,7 @@ fun MusicLibraryScreen(
                                             if (hasPlaying || isDragging) {
                                                 Modifier.border(
                                                     BorderStroke(1.5.dp, resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)),
-                                                    RoundedCornerShape(20.dp)
+                                                    RoundedCornerShape(if (useVerticalStack) 24.dp else 20.dp)
                                                 )
                                             } else Modifier
                                         )
@@ -1442,47 +1701,123 @@ fun MusicLibraryScreen(
                                             )
                                         }
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        ArtworkThumbnail(
-                                            artUri = artist.artUri,
-                                            title = artist.name,
-                                            modifier = Modifier.size(avatarSize),
-                                            cornerRadius = avatarSize / 2,
-                                            targetSizeDp = avatarSize
-                                        )
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = artist.name,
-                                                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    if (useVerticalStack) {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            ArtworkThumbnail(
+                                                artUri = artist.artUri,
+                                                title = artist.name,
+                                                modifier = Modifier.fillMaxSize(),
+                                                cornerRadius = 24.dp,
+                                                targetSizeDp = 240.dp
                                             )
-                                            Text(
-                                                text = "${artist.tracks.size} canciones",
-                                                color = palette.textSecondary,
-                                                fontSize = 12.sp
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(
+                                                                Color.Black.copy(alpha = 0.18f),
+                                                                Color.Black.copy(alpha = 0.14f),
+                                                                Color.Black.copy(alpha = 0.80f)
+                                                            )
+                                                        )
+                                                    )
                                             )
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (isDragging) {
+                                                    DragPositionBadge(
+                                                        positionOneBased = idx + 1,
+                                                        accentColor = resolvedAccent
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color.Black.copy(alpha = 0.45f))
+                                                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${artist.tracks.size} canciones",
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = artist.name,
+                                                    color = if (hasPlaying) resolvedAccent else Color.White,
+                                                    fontSize = 17.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (hasPlaying) {
+                                                    MiniEqualizerIndicator(
+                                                        isPlaying = isPlayingNow,
+                                                        accentColor = resolvedAccent
+                                                    )
+                                                }
+                                            }
                                         }
-                                        if (isDragging) {
-                                            DragPositionBadge(
-                                                positionOneBased = idx + 1,
-                                                accentColor = resolvedAccent,
-                                                modifier = Modifier.padding(end = 6.dp)
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ArtworkThumbnail(
+                                                artUri = artist.artUri,
+                                                title = artist.name,
+                                                modifier = Modifier.size(avatarSize),
+                                                cornerRadius = avatarSize / 2,
+                                                targetSizeDp = avatarSize
                                             )
-                                        }
-                                        if (hasPlaying) {
-                                            MiniEqualizerIndicator(
-                                                isPlaying = isPlayingNow,
-                                                accentColor = resolvedAccent
-                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = artist.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${artist.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                )
+                                            }
+                                            if (hasPlaying) {
+                                                MiniEqualizerIndicator(
+                                                    isPlaying = isPlayingNow,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2197,6 +2532,271 @@ private fun TrackRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongVerticalStackCard(
+    modifier: Modifier = Modifier,
+    index: Int,
+    cardHeight: Dp,
+    positionBadgeNumber: Int? = null,
+    track: AudioTrack,
+    isCurrentTrack: Boolean,
+    isActivelyPlaying: Boolean,
+    isStackFocused: Boolean,
+    isDragging: Boolean,
+    activeAccent: Color,
+    isTempHighlighted: Boolean,
+    isFavorite: Boolean,
+    onTrackClick: (Int, AudioTrack) -> Unit,
+    onToggleFavoriteTrack: (Long) -> Unit,
+    onEnqueueNext: (AudioTrack) -> Unit,
+    onEnqueueEnd: (AudioTrack) -> Unit,
+    onRequestAddToPlaylist: (AudioTrack) -> Unit,
+    onShowInfo: (AudioTrack) -> Unit,
+    onEditMetadata: (AudioTrack) -> Unit,
+    onChangeCover: (AudioTrack) -> Unit,
+    onExcludeFolder: (AudioTrack) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val effects = LocalLumaEffects.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isDragging -> activeAccent.copy(alpha = 0.92f)
+            isCurrentTrack || isTempHighlighted -> activeAccent.copy(alpha = 0.78f)
+            isStackFocused -> palette.glassHighlightBorder.copy(alpha = 0.65f)
+            else -> palette.glassSubtleBorder
+        },
+        animationSpec = tween(durationMillis = effects.verticalStackDuration(260)),
+        label = "song_stack_border"
+    )
+    val durationLabel = remember(track.durationMs) { formatDuration(track.durationMs) }
+    val subtitleLabel = remember(track.artist, track.album) { "${track.artist} · ${track.album}" }
+
+    LiquidGlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(cardHeight)
+            .border(BorderStroke(if (isCurrentTrack || isDragging) 1.5.dp else 1.dp, borderColor), RoundedCornerShape(24.dp)),
+        cornerRadius = 24.dp,
+        strong = isCurrentTrack || isTempHighlighted || isStackFocused || isDragging,
+        tier = if (isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+        enableBackdropBlur = false,
+        onClick = { onTrackClick(index, track) }
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkThumbnail(
+                artUri = track.albumArtUri,
+                title = track.title,
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 24.dp,
+                targetSizeDp = 240.dp
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.24f),
+                                Color.Black.copy(alpha = 0.14f),
+                                Color.Black.copy(alpha = 0.82f)
+                            )
+                        )
+                    )
+            )
+            if (isCurrentTrack || isDragging || isTempHighlighted) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(activeAccent.copy(alpha = if (isDragging) 0.18f else 0.10f))
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (positionBadgeNumber != null) {
+                        DragPositionBadge(
+                            positionOneBased = positionBadgeNumber,
+                            accentColor = activeAccent
+                        )
+                    }
+                    if (isCurrentTrack) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black.copy(alpha = 0.48f))
+                                .border(0.8.dp, activeAccent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniEqualizerIndicator(
+                                isPlaying = isActivelyPlaying,
+                                accentColor = activeAccent
+                            )
+                            Text(
+                                text = if (isActivelyPlaying) "Sonando" else "En pausa",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = durationLabel,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    IconButton(
+                        onClick = { onToggleFavoriteTrack(track.id) },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.42f))
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos",
+                            tint = if (isFavorite) Color(0xFFFF5E9E) else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.42f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Opciones",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        if (menuExpanded) {
+                            DropdownMenu(
+                                expanded = true,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onToggleFavoriteTrack(track.id)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Reproducir a continuación") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEnqueueNext(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Añadir a la cola") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEnqueueEnd(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Añadir a playlist") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestAddToPlaylist(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Editar metadatos") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditMetadata(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Cambiar portada") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onChangeCover(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Información del archivo") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShowInfo(track)
+                                    }
+                                )
+                                if (track.filePath.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Excluir carpeta") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onExcludeFolder(track)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = if (isCurrentTrack) activeAccent else Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitleLabel,
+                    color = Color.White.copy(alpha = 0.84f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

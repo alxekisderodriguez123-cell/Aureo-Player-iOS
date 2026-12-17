@@ -222,3 +222,85 @@ fun Modifier.verticalWheel3DEffect(
         cameraDistance = 14f * this.density
     }
 }
+
+@Composable
+fun rememberVerticalStackFocusIndex(
+    listState: LazyListState,
+    enabled: Boolean,
+    focalBias: Float = 0.54f
+): State<Int> {
+    return remember(listState, enabled, focalBias) {
+        derivedStateOf {
+            if (!enabled) -1
+            else {
+                val layoutInfo = listState.layoutInfo
+                val visible = layoutInfo.visibleItemsInfo
+                if (visible.isEmpty()) 0
+                else {
+                    val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+                    val focalPoint = layoutInfo.viewportStartOffset + viewportHeight * focalBias
+                    visible.minByOrNull { abs((it.offset + it.size / 2f) - focalPoint) }?.index ?: 0
+                }
+            }
+        }
+    }
+}
+
+fun verticalStackZIndex(
+    itemIndex: Int,
+    focusedIndex: Int,
+    enabled: Boolean,
+    isDragging: Boolean = false
+): Float {
+    if (isDragging) return 24f
+    if (!enabled || focusedIndex < 0) return 0f
+    return (20f - abs(itemIndex - focusedIndex)).coerceAtLeast(1f)
+}
+
+fun verticalStackOverlapSpacing(
+    cardHeightDp: Dp,
+    overlapFraction: Float
+): Dp {
+    val clampedOverlap = overlapFraction.coerceIn(0f, 0.75f)
+    if (clampedOverlap <= 0.02f) return 8.dp
+    return -((cardHeightDp.value * clampedOverlap * 0.54f).dp)
+}
+
+fun Modifier.verticalStack3DEffect(
+    listState: LazyListState,
+    itemIndex: Int,
+    enabled: Boolean,
+    isDragging: Boolean = false,
+    focalBias: Float = 0.54f,
+    overlapFraction: Float = 0.34f
+): Modifier = composed {
+    if (!enabled || isDragging) return@composed this
+    val effects = LocalLumaEffects.current
+    val perspective = effects.effectiveVerticalStackPerspective.coerceIn(0.25f, 1.45f)
+    val baseCardScale = effects.verticalStackCardScale.coerceIn(0.85f, 1.20f)
+    val motionScale = effects.verticalStackMotionIntensity.speedMultiplier.coerceIn(0.45f, 1.0f)
+    val overlap = overlapFraction.coerceIn(0f, 0.75f)
+
+    this.graphicsLayer {
+        val layoutInfo = listState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+            ?: return@graphicsLayer
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val focalPoint = layoutInfo.viewportStartOffset + viewportHeight * focalBias
+        val itemCenter = itemInfo.offset + itemInfo.size / 2f
+        val step = (itemInfo.size * (1f - overlap * 0.38f)).coerceAtLeast(1f)
+        val rawDist = (itemCenter - focalPoint) / step
+        val clamped = rawDist.coerceIn(-3.0f, 3.0f)
+        val absDist = abs(clamped)
+
+        val depthRatio = (1.02f - (absDist * 0.105f * motionScale).coerceAtMost(0.32f)).coerceIn(0.68f, 1.02f)
+        val finalScale = (depthRatio * baseCardScale).coerceIn(0.64f, 1.22f)
+        scaleX = finalScale
+        scaleY = finalScale
+        rotationX = (clamped * 24f * perspective * motionScale).coerceIn(-42f, 42f)
+        translationY = (-clamped * itemInfo.size * (0.06f + overlap * 0.14f) * motionScale)
+        alpha = (1f - (absDist * 0.13f)).coerceIn(0.56f, 1f)
+        cameraDistance = (11.5f / perspective.coerceIn(0.35f, 1.45f)).coerceIn(7f, 24f) * this.density
+    }
+}
+

@@ -68,6 +68,12 @@ data class LumaEffectsConfig(
     val transitionSpeed: Float = 1.0f,
     val coverFlowPerspective: Float = 0.78f,
     val cardScale: Float = 1.0f,
+    val verticalStackEnabled: Boolean = false,
+    val verticalStackPerspective: Float = 0.85f,
+    val verticalStackCardScale: Float = 1.0f,
+    val verticalStackOverlap: Float = 0.34f,
+    val verticalStackSpeed: Float = 1.0f,
+    val verticalStackMotionIntensity: MotionIntensity = MotionIntensity.FULL,
     val pinchZoomEnabled: Boolean = true,
     val reactiveBackgroundEnabled: Boolean = true,
     val dynamicColorsEnabled: Boolean = true,
@@ -99,10 +105,16 @@ data class LumaEffectsConfig(
         get() = if (batterySaverMode) LibraryViewStyle.TRADITIONAL else libraryViewStyle
 
     val effectiveCoverFlow: Boolean
-        get() = effectiveViewStyle == LibraryViewStyle.COVER_FLOW && coverFlowEnabled && !batterySaverMode
+        get() = effectiveViewStyle == LibraryViewStyle.COVER_FLOW && !batterySaverMode
 
     val effectiveVerticalWheel: Boolean
         get() = effectiveViewStyle == LibraryViewStyle.VERTICAL_WHEEL && !batterySaverMode
+
+    val effectiveVerticalStack: Boolean
+        get() = verticalStackEnabled && !batterySaverMode
+
+    val effectiveVerticalStackPerspective: Float
+        get() = if (reducedMotion || batterySaverMode) 0.25f else verticalStackPerspective
 
     val effectivePerspective: Float
         get() = if (reducedMotion || batterySaverMode) 0.25f else coverFlowPerspective
@@ -121,6 +133,13 @@ data class LumaEffectsConfig(
         val speedFactor = transitionSpeed.coerceIn(0.55f, 1.5f)
         if (reducedMotion) return ((baseMs * 0.35f) / speedFactor).toInt().coerceAtLeast(50)
         return ((baseMs * motionIntensity.speedMultiplier) / speedFactor).toInt().coerceAtLeast(60)
+    }
+
+    fun verticalStackDuration(baseMs: Int): Int {
+        if (!animationsEnabled || batterySaverMode) return 1
+        val speedFactor = verticalStackSpeed.coerceIn(0.55f, 1.5f)
+        if (reducedMotion) return ((baseMs * 0.35f) / speedFactor).toInt().coerceAtLeast(50)
+        return ((baseMs * verticalStackMotionIntensity.speedMultiplier) / speedFactor).toInt().coerceAtLeast(55)
     }
 }
 
@@ -296,6 +315,12 @@ fun LumaPlayerTheme(
         transitionSpeed = settings.transitionSpeed,
         coverFlowPerspective = settings.coverFlowPerspective,
         cardScale = settings.cardScale,
+        verticalStackEnabled = settings.verticalStackEnabled,
+        verticalStackPerspective = settings.verticalStackPerspective,
+        verticalStackCardScale = settings.verticalStackCardScale,
+        verticalStackOverlap = settings.verticalStackOverlap,
+        verticalStackSpeed = settings.verticalStackSpeed,
+        verticalStackMotionIntensity = settings.verticalStackMotionIntensity,
         pinchZoomEnabled = settings.pinchZoomEnabled,
         reactiveBackgroundEnabled = settings.reactiveBackgroundEnabled,
         dynamicColorsEnabled = settings.dynamicColorsEnabled,

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -89,7 +90,11 @@ import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalStackFocusIndex
 import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalStack3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalStackOverlapSpacing
+import com.xanderai.lumaplayer.ui.components.verticalStackZIndex
 import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
 import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
@@ -270,7 +275,7 @@ fun VideoLibraryScreen(
                         }
                     }
                 }
-            } else if (effects.effectiveVerticalWheel) {
+            } else if (effects.effectiveVerticalStack || effects.effectiveVerticalWheel) {
                 val wheelDragState = rememberLazyListDragReorderState(
                     listState = wheelState,
                     itemKeyPrefix = "vid_wheel_",
@@ -291,15 +296,44 @@ fun VideoLibraryScreen(
                         onSaveCustomOrder("videos", movedIds + tailIds)
                     }
                 )
-                val wheelActive = wheelDragState.draggingKey == null
+                val useVerticalStack = effects.effectiveVerticalStack
+                val stackActive = useVerticalStack && wheelDragState.draggingKey == null
+                val wheelActive = !useVerticalStack && effects.effectiveVerticalWheel && wheelDragState.draggingKey == null
+                val stackFocused by rememberVerticalStackFocusIndex(wheelState, stackActive)
                 val wheelCentered by rememberVerticalWheelCenteredIndex(wheelState, wheelActive)
                 val snapFling = rememberSnapFlingBehavior(lazyListState = wheelState)
 
+                val targetThumbHeight = if (useVerticalStack) {
+                    when (columns) {
+                        1 -> 196.dp
+                        3 -> 124.dp
+                        else -> 160.dp
+                    }
+                } else {
+                    when (columns) {
+                        1 -> 180.dp
+                        3 -> 96.dp
+                        else -> 132.dp
+                    }
+                }
+                val listSpacing by animateDpAsState(
+                    targetValue = if (useVerticalStack) {
+                        verticalStackOverlapSpacing(targetThumbHeight + 56.dp, effects.verticalStackOverlap)
+                    } else 12.dp,
+                    animationSpec = tween(effects.verticalStackDuration(220)),
+                    label = "vid_stack_spacing"
+                )
+
                 LazyColumn(
                     state = wheelState,
-                    flingBehavior = snapFling,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    flingBehavior = if (wheelActive) snapFling else ScrollableDefaults.flingBehavior(),
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (useVerticalStack) 18.dp else 6.dp,
+                        bottom = 158.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(listSpacing),
                     modifier = Modifier
                         .fillMaxSize()
                         .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
@@ -328,10 +362,11 @@ fun VideoLibraryScreen(
                     itemsIndexed(
                         items = draggableVideos,
                         key = { _, v -> "vid_wheel_${v.id}" },
-                        contentType = { _, _ -> "video_wheel_card" }
+                        contentType = { _, _ -> if (useVerticalStack) "video_stack_card" else "video_wheel_card" }
                     ) { idx, video ->
                         val itemKey = "vid_wheel_${video.id}"
                         val isDragging = wheelDragState.isDragging(itemKey)
+                        val isStackFocused = stackActive && idx == stackFocused
                         val isWheelCentered = wheelActive && idx == wheelCentered
                         val dragScale by animateFloatAsState(
                             targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
@@ -339,12 +374,11 @@ fun VideoLibraryScreen(
                             label = "vid_wheel_drag"
                         )
                         val rowHeight by animateDpAsState(
-                            targetValue = when (columns) {
-                                1 -> 180.dp
-                                3 -> 96.dp
-                                else -> 132.dp
-                            },
-                            animationSpec = tween(effects.duration(220)),
+                            targetValue = targetThumbHeight,
+                            animationSpec = tween(
+                                if (useVerticalStack) effects.verticalStackDuration(240)
+                                else effects.duration(220)
+                            ),
                             label = "vid_wheel_thumb_h"
                         )
 
@@ -355,13 +389,31 @@ fun VideoLibraryScreen(
                                     if (isDragging) Modifier
                                     else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                                 )
-                                .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
-                                .verticalWheel3DEffect(
-                                    listState = wheelState,
-                                    itemIndex = idx,
-                                    enabled = wheelActive,
-                                    isDragging = isDragging,
-                                    itemSpacingDp = 12.dp
+                                .zIndex(
+                                    if (useVerticalStack) {
+                                        verticalStackZIndex(idx, stackFocused, stackActive, isDragging)
+                                    } else {
+                                        verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging)
+                                    }
+                                )
+                                .then(
+                                    if (useVerticalStack) {
+                                        Modifier.verticalStack3DEffect(
+                                            listState = wheelState,
+                                            itemIndex = idx,
+                                            enabled = stackActive,
+                                            isDragging = isDragging,
+                                            overlapFraction = effects.verticalStackOverlap
+                                        )
+                                    } else {
+                                        Modifier.verticalWheel3DEffect(
+                                            listState = wheelState,
+                                            itemIndex = idx,
+                                            enabled = wheelActive,
+                                            isDragging = isDragging,
+                                            itemSpacingDp = 12.dp
+                                        )
+                                    }
                                 )
                                 .graphicsLayer {
                                     translationY += wheelDragState.currentDisplacementFor(itemKey)
@@ -395,8 +447,8 @@ fun VideoLibraryScreen(
                                 video = video,
                                 thumbWidthPx = thumbWidthPx,
                                 thumbHeightPx = thumbHeightPx,
-                                strong = isWheelCentered || isDragging,
-                                tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                strong = isWheelCentered || isStackFocused || isDragging,
+                                tier = if (isWheelCentered || isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
                                 customThumbHeight = rowHeight,
                                 dragBadgePosition = if (isDragging) idx + 1 else null,
                                 onPlayVideo = {
