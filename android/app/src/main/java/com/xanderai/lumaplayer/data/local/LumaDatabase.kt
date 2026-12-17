@@ -121,6 +121,9 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
 
+    @Query("DELETE FROM playlist_tracks WHERE trackId = :trackId")
+    suspend fun removeTrackFromAllPlaylists(trackId: Long)
+
     @Transaction
     suspend fun replacePlaylistOrder(playlistId: Long, orderedTrackIds: List<Long>) {
         clearPlaylistTracks(playlistId)
@@ -157,6 +160,9 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: PlayHistoryEntity)
 
+    @Query("DELETE FROM play_history WHERE mediaId = :mediaId AND kind = :kind")
+    suspend fun deleteEntry(mediaId: Long, kind: String)
+
     @Query("DELETE FROM play_history")
     suspend fun clearHistory()
 }
@@ -165,6 +171,9 @@ interface HistoryDao {
 interface QueueDao {
     @Query("SELECT * FROM saved_queue ORDER BY position ASC")
     suspend fun getSavedQueue(): List<QueueItemEntity>
+
+    @Query("DELETE FROM saved_queue WHERE mediaId = :mediaId AND kind = :kind")
+    suspend fun deleteMediaFromQueue(mediaId: Long, kind: String)
 
     @Query("DELETE FROM saved_queue")
     suspend fun clearQueue()
@@ -214,6 +223,9 @@ interface CustomOrderDao {
     @Query("DELETE FROM custom_card_orders WHERE collectionKey = :collectionKey")
     suspend fun clearCollectionOrder(collectionKey: String)
 
+    @Query("DELETE FROM custom_card_orders WHERE itemKey = :itemKey")
+    suspend fun deleteItemKey(itemKey: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrders(items: List<CustomOrderEntity>)
 
@@ -233,6 +245,72 @@ interface CustomOrderDao {
     }
 }
 
+@Entity(
+    tableName = "backup_track_states",
+    indices = [Index("stableHash"), Index("syncStatus")]
+)
+data class BackupTrackStateEntity(
+    @PrimaryKey val localTrackId: Long,
+    val stableHash: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val dateModifiedSec: Long,
+    val relativePath: String,
+    val driveFileId: String?,
+    val resumableUploadUri: String?,
+    val uploadedBytes: Long,
+    val syncStatus: String,
+    val errorMessage: String?,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "backup_run_state")
+data class BackupRunStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val rootFolderId: String? = null,
+    val latestSnapshotFolderId: String? = null,
+    val manifestDriveFileId: String? = null,
+    val lastCompletedAt: Long = 0L,
+    val lastCompletedSongs: Int = 0,
+    val lastCompletedBytes: Long = 0L,
+    val activeStatus: String = "IDLE",
+    val activeMessage: String? = null
+)
+
+@Dao
+interface BackupDao {
+    @Query("SELECT * FROM backup_track_states")
+    fun observeTrackStates(): Flow<List<BackupTrackStateEntity>>
+
+    @Query("SELECT * FROM backup_track_states")
+    suspend fun getAllTrackStatesSync(): List<BackupTrackStateEntity>
+
+    @Query("SELECT * FROM backup_track_states WHERE localTrackId = :trackId LIMIT 1")
+    suspend fun getTrackState(trackId: Long): BackupTrackStateEntity?
+
+    @Query("SELECT * FROM backup_track_states WHERE stableHash = :hash LIMIT 1")
+    suspend fun getTrackStateByHash(hash: String): BackupTrackStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackState(entity: BackupTrackStateEntity)
+
+    @Query("DELETE FROM backup_track_states WHERE localTrackId = :trackId")
+    suspend fun deleteTrackState(trackId: Long)
+
+    @Query("DELETE FROM backup_track_states")
+    suspend fun clearTrackStates()
+
+    @Query("SELECT * FROM backup_run_state WHERE id = 1 LIMIT 1")
+    fun observeRunState(): Flow<BackupRunStateEntity?>
+
+    @Query("SELECT * FROM backup_run_state WHERE id = 1 LIMIT 1")
+    suspend fun getRunStateSync(): BackupRunStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRunState(entity: BackupRunStateEntity)
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -242,9 +320,11 @@ interface CustomOrderDao {
         QueueItemEntity::class,
         ExcludedPathEntity::class,
         TrackMetadataOverrideEntity::class,
-        CustomOrderEntity::class
+        CustomOrderEntity::class,
+        BackupTrackStateEntity::class,
+        BackupRunStateEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -254,6 +334,7 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun queueDao(): QueueDao
     abstract fun libraryConfigDao(): LibraryConfigDao
     abstract fun customOrderDao(): CustomOrderDao
+    abstract fun backupDao(): BackupDao
 
     companion object {
         @Volatile
@@ -277,6 +358,51 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS backup_track_states (
+                        localTrackId INTEGER NOT NULL PRIMARY KEY,
+                        stableHash TEXT NOT NULL,
+                        fileName TEXT NOT NULL,
+                        mimeType TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        dateModifiedSec INTEGER NOT NULL,
+                        relativePath TEXT NOT NULL,
+                        driveFileId TEXT,
+                        resumableUploadUri TEXT,
+                        uploadedBytes INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL,
+                        errorMessage TEXT,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_backup_track_states_stableHash ON backup_track_states(stableHash)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_backup_track_states_syncStatus ON backup_track_states(syncStatus)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS backup_run_state (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        rootFolderId TEXT,
+                        latestSnapshotFolderId TEXT,
+                        manifestDriveFileId TEXT,
+                        lastCompletedAt INTEGER NOT NULL,
+                        lastCompletedSongs INTEGER NOT NULL,
+                        lastCompletedBytes INTEGER NOT NULL,
+                        activeStatus TEXT NOT NULL,
+                        activeMessage TEXT
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -284,8 +410,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_player.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

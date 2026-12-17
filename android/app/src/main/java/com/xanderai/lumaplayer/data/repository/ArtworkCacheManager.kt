@@ -295,6 +295,20 @@ class ArtworkCacheManager(private val context: Context) {
         noArtMarkerDir.listFiles()?.forEach { it.delete() }
     }
 
+    fun removeTrackCaches(trackId: Long, customCoverPath: String?) {
+        runCatching {
+            cacheDir.listFiles { f -> f.name.startsWith("${trackId}_") }?.forEach { it.delete() }
+            noArtMarkerDir.listFiles { f -> f.name.startsWith("${trackId}_") }?.forEach { it.delete() }
+            if (!customCoverPath.isNullOrBlank()) {
+                val customDir = File(context.filesDir, "custom_covers").canonicalFile
+                val target = File(customCoverPath).canonicalFile
+                if (target.path.startsWith(customDir.path + File.separator) && target.exists()) {
+                    target.delete()
+                }
+            }
+        }
+    }
+
     private fun cacheFileFor(trackId: Long, dateModifiedSec: Long): File =
         File(cacheDir, "${trackId}_${dateModifiedSec}.jpg")
 

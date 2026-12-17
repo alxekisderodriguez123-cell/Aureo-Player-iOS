@@ -330,6 +330,91 @@ class PlaybackController(
         scope.launch { repository.saveQueue(emptyList()) }
     }
 
+    fun onTrackPermanentlyDeleted(trackId: Long) {
+        val controller = mediaController
+        val currentState = _uiState.value
+        val mutableQueue = currentState.queue.toMutableList()
+        val matchingIndices = mutableQueue.indices.filter { idx ->
+            val q = mutableQueue[idx]
+            q.kind == MediaKind.AUDIO && q.mediaId == trackId
+        }
+        if (matchingIndices.isEmpty() && currentState.currentMediaId != trackId) return
+
+        val wasPlaying = controller?.isPlaying == true || currentState.isPlaying
+        val activeIdx = controller?.currentMediaItemIndex ?: currentState.currentQueueIndex
+        val removingCurrent = activeIdx in matchingIndices || currentState.currentMediaId == trackId
+
+        matchingIndices.sortedDescending().forEach { idx ->
+            mutableQueue.removeAt(idx)
+            if (controller != null && idx in 0 until controller.mediaItemCount) {
+                controller.removeMediaItem(idx)
+            }
+        }
+
+        if (mutableQueue.isEmpty() || (controller != null && controller.mediaItemCount == 0)) {
+            controller?.stop()
+            controller?.clearMediaItems()
+            _progressState.value = PlaybackProgress()
+            _uiState.update {
+                it.copy(
+                    queue = emptyList(),
+                    currentQueueIndex = -1,
+                    currentMediaId = null,
+                    currentTitle = "",
+                    currentSubtitle = "",
+                    currentArtUri = null,
+                    currentContentUri = null,
+                    isPlaying = false,
+                    positionMs = 0L,
+                    durationMs = 0L
+                )
+            }
+            scope.launch { repository.saveQueue(emptyList()) }
+            return
+        }
+
+        val targetIdx = if (removingCurrent) {
+            activeIdx.coerceIn(0, mutableQueue.lastIndex)
+        } else {
+            (controller?.currentMediaItemIndex ?: 0).coerceIn(0, mutableQueue.lastIndex)
+        }
+
+        if (controller != null && removingCurrent && targetIdx in 0 until controller.mediaItemCount) {
+            controller.seekToDefaultPosition(targetIdx)
+            controller.prepare()
+            if (wasPlaying) {
+                controller.volume = targetVolume
+                controller.play()
+            } else {
+                controller.pause()
+            }
+        }
+
+        val nextActive = mutableQueue.getOrNull(targetIdx)
+        _uiState.update {
+            it.copy(
+                queue = mutableQueue,
+                currentQueueIndex = targetIdx,
+                currentMediaId = nextActive?.mediaId,
+                currentKind = nextActive?.kind ?: MediaKind.AUDIO,
+                currentTitle = nextActive?.title.orEmpty(),
+                currentSubtitle = nextActive?.subtitle.orEmpty(),
+                currentArtUri = nextActive?.artUri,
+                currentContentUri = nextActive?.contentUri,
+                isPlaying = controller?.isPlaying ?: (wasPlaying && removingCurrent),
+                durationMs = nextActive?.durationMs ?: 0L,
+                positionMs = if (removingCurrent) 0L else (controller?.currentPosition ?: it.positionMs)
+            )
+        }
+        if (controller != null) {
+            syncFromPlayer(controller)
+        }
+        scope.launch {
+            repository.saveQueue(mutableQueue)
+            persistSessionSnapshot()
+        }
+    }
+
     fun jumpToQueueIndex(index: Int) {
         val controller = mediaController ?: return
         if (index !in 0 until controller.mediaItemCount) return

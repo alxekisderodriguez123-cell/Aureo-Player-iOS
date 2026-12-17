@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -70,6 +72,9 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -157,7 +162,9 @@ fun ExpandedPlayerScreen(
     onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onChangeVisualizerMode: (VisualizerMode) -> Unit,
-    onSetSleepTimer: (Int) -> Unit
+    onSetSleepTimer: (Int) -> Unit,
+    canDeleteCurrentTrack: Boolean = false,
+    onDeleteCurrentTrack: () -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -165,6 +172,8 @@ fun ExpandedPlayerScreen(
 
     var showLyrics by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var coverExpanded by remember { mutableStateOf(false) }
     var swipeOffsetX by remember { mutableFloatStateOf(0f) }
     var swipeOffsetY by remember { mutableFloatStateOf(0f) }
@@ -373,15 +382,82 @@ fun ExpandedPlayerScreen(
                         )
                     }
                 }
-                IconButton(onClick = {
-                    haptics.tick()
-                    showLyrics = !showLyrics
-                }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = "Mostrar letra",
-                        tint = if (showLyrics) dynAccent else palette.textPrimary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        haptics.tick()
+                        showLyrics = !showLyrics
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = "Mostrar letra",
+                            tint = if (showLyrics) dynAccent else palette.textPrimary
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = {
+                            haptics.tick()
+                            showOptionsMenu = true
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Opciones de la canción",
+                                tint = palette.textPrimary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOptionsMenu,
+                            onDismissRequest = { showOptionsMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Ver cola de reproducción") },
+                                leadingIcon = { Icon(Icons.Rounded.QueueMusic, contentDescription = null) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    onOpenQueue()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ecualizador y efectos") },
+                                leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    onOpenEqualizer()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Temporizador de apagado") },
+                                leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    showTimerDialog = true
+                                }
+                            )
+                            if (canDeleteCurrentTrack) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Eliminar del dispositivo",
+                                            color = palette.danger,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteForever,
+                                            contentDescription = null,
+                                            tint = palette.danger
+                                        )
+                                    },
+                                    onClick = {
+                                        haptics.tick()
+                                        showOptionsMenu = false
+                                        showDeleteConfirmDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1004,6 +1080,116 @@ fun ExpandedPlayerScreen(
             },
             onDismiss = { showTimerDialog = false }
         )
+    }
+
+    if (showDeleteConfirmDialog) {
+        Dialog(onDismissRequest = { showDeleteConfirmDialog = false }) {
+            LiquidGlassCard(
+                cornerRadius = 26.dp,
+                strong = true,
+                tier = LumaGlassTier.MODAL,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ArtworkThumbnail(
+                        artUri = playbackState.currentArtUri,
+                        title = playbackState.currentTitle,
+                        modifier = Modifier
+                            .size(92.dp)
+                            .shadow(16.dp, RoundedCornerShape(20.dp)),
+                        cornerRadius = 20.dp,
+                        targetSizeDp = 96.dp
+                    )
+                    Text(
+                        text = playbackState.currentTitle.ifBlank { "Canción actual" },
+                        color = palette.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = playbackState.currentSubtitle.ifBlank { "Artista desconocido" },
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.danger.copy(alpha = 0.14f))
+                            .border(1.dp, palette.danger.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "El archivo de audio se eliminará definitivamente del dispositivo. También se quitará de la cola, favoritos, playlists e historial. Esta acción no se puede deshacer.",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.glassSurfaceStrong)
+                                .clickable {
+                                    haptics.tick()
+                                    showDeleteConfirmDialog = false
+                                }
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Cancelar",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.danger)
+                                .clickable {
+                                    haptics.impact()
+                                    showDeleteConfirmDialog = false
+                                    onDeleteCurrentTrack()
+                                }
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Eliminar definitivamente",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

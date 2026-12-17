@@ -287,6 +287,21 @@ class LumaRepository(
         refreshLibrary()
     }
 
+    suspend fun finalizeTrackDeletion(track: AudioTrack) = withContext(Dispatchers.IO) {
+        val existingOverride = database.libraryConfigDao().getOverridesSync().find { it.trackId == track.id }
+        database.favoriteDao().removeFavorite(track.id)
+        database.playlistDao().removeTrackFromAllPlaylists(track.id)
+        database.historyDao().deleteEntry(track.id, MediaKind.AUDIO.name)
+        database.queueDao().deleteMediaFromQueue(track.id, MediaKind.AUDIO.name)
+        database.libraryConfigDao().deleteOverride(track.id)
+        database.customOrderDao().deleteItemKey("song_${track.id}")
+        database.backupDao().deleteTrackState(track.id)
+        artworkCacheManager.removeTrackCaches(track.id, existingOverride?.customCoverPath)
+
+        _audioTracks.value = _audioTracks.value.filterNot { it.id == track.id }
+        refreshLibrary()
+    }
+
     suspend fun toggleFavorite(trackId: Long) {
         val dao = database.favoriteDao()
         if (dao.isFavorite(trackId)) {

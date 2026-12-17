@@ -1,6 +1,14 @@
 package com.xanderai.lumaplayer.ui.navigation
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -24,7 +32,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -48,18 +59,25 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.xanderai.lumaplayer.LumaApplication
+import com.xanderai.lumaplayer.data.backup.DriveAuthOutcome
+import com.xanderai.lumaplayer.data.backup.GoogleSignInOutcome
+import com.xanderai.lumaplayer.data.backup.RemoteBackupSummary
+import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.LyricLine
 import com.xanderai.lumaplayer.data.model.MediaKind
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.data.repository.DeleteMediaOutcome
+import com.xanderai.lumaplayer.data.repository.MediaDeleteHelper
 import com.xanderai.lumaplayer.data.repository.ScanSummary
 import com.xanderai.lumaplayer.ui.components.BottomNavTab
 import com.xanderai.lumaplayer.ui.components.LiquidGlassBottomNav
@@ -108,6 +126,19 @@ private val TAB_ORDER_MAP = mapOf(
     BottomNavTab.SETTINGS.route to 4
 )
 
+private enum class PendingDriveAction {
+    AUTHORIZE_ONLY,
+    BACKUP,
+    LOAD_LIST,
+    RESTORE
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun LumaNavHost(
     app: LumaApplication,
@@ -134,6 +165,7 @@ fun LumaNavHost(
     val duplicates by app.repository.duplicatesFlow.collectAsState(initial = emptyList())
     val excludedPaths by app.repository.excludedPathsFlow.collectAsState(initial = emptyList())
     val customOrders by app.repository.customOrdersFlow.collectAsState(initial = emptyMap())
+    val backupState by app.backupManager.uiState.collectAsState()
 
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -145,6 +177,210 @@ fun LumaNavHost(
     var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
     var currentLyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
     var dynamicPalette by remember { mutableStateOf(fallbackDynamic) }
+
+    // Permanent deletion states & launchers
+    var pendingDeleteTrack by remember { mutableStateOf<AudioTrack?>(null) }
+    var pendingManageMediaTrack by remember { mutableStateOf<AudioTrack?>(null) }
+    var showManageMediaExplainDialog by remember { mutableStateOf(false) }
+    var noticeDialogTitle by remember { mutableStateOf<String?>(null) }
+    var noticeDialogMessage by remember { mutableStateOf<String?>(null) }
+
+    // Google Drive authorization & backup/restore orchestration
+    var pendingDriveAction by remember { mutableStateOf<PendingDriveAction?>(null) }
+    var pendingRestoreSummary by remember { mutableStateOf<RemoteBackupSummary?>(null) }
+
+    val finishConfirmedDelete: suspend (AudioTrack) -> Unit = { track ->
+        app.playbackController.onTrackPermanentlyDeleted(track.id)
+        app.repository.finalizeTrackDeletion(track)
+        pendingDeleteTrack = null
+        noticeDialogTitle = "Canción eliminada"
+        noticeDialogMessage = "«${track.title}» se eliminó definitivamente del dispositivo."
+    }
+
+    val proceedSystemDeleteRef = remember { mutableStateOf<(AudioTrack) -> Unit>({}) }
+
+    val deleteIntentSenderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val track = pendingDeleteTrack ?: return@rememberLauncherForActivityResult
+        if (result.resultCode == Activity.RESULT_OK) {
+            scope.launch {
+                val alreadyGone = MediaDeleteHelper.verifyUriDeleted(context, track.contentUri)
+                if (alreadyGone) {
+                    finishConfirmedDelete(track)
+                } else {
+                    when (val retry = MediaDeleteHelper.attemptPermanentAudioDelete(context, track)) {
+                        is DeleteMediaOutcome.Deleted -> finishConfirmedDelete(track)
+                        is DeleteMediaOutcome.Failed -> {
+                            pendingDeleteTrack = null
+                            noticeDialogTitle = "No se pudo eliminar"
+                            noticeDialogMessage = retry.message
+                        }
+                        else -> {
+                            pendingDeleteTrack = null
+                        }
+                    }
+                }
+            }
+        } else {
+            // User declined system prompt: preserve audio file, DB and playback untouched
+            pendingDeleteTrack = null
+        }
+    }
+
+    val legacyWriteDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val track = pendingDeleteTrack ?: return@rememberLauncherForActivityResult
+        if (granted) {
+            proceedSystemDeleteRef.value(track)
+        } else {
+            pendingDeleteTrack = null
+            noticeDialogTitle = "Permiso requerido"
+            noticeDialogMessage = "Se necesita permiso de escritura en el almacenamiento para eliminar archivos en esta versión de Android."
+        }
+    }
+
+    val manageMediaSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val track = pendingManageMediaTrack
+        pendingManageMediaTrack = null
+        if (track != null) {
+            proceedSystemDeleteRef.value(track)
+        }
+    }
+
+    val proceedSystemDelete: (AudioTrack) -> Unit = { track ->
+        pendingDeleteTrack = track
+        scope.launch {
+            when (val outcome = MediaDeleteHelper.attemptPermanentAudioDelete(context, track)) {
+                is DeleteMediaOutcome.Deleted -> finishConfirmedDelete(track)
+                is DeleteMediaOutcome.NeedsIntentSenderApproval -> {
+                    deleteIntentSenderLauncher.launch(
+                        IntentSenderRequest.Builder(outcome.intentSender).build()
+                    )
+                }
+                is DeleteMediaOutcome.NeedsLegacyWritePermission -> {
+                    legacyWriteDeleteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+                is DeleteMediaOutcome.Failed -> {
+                    pendingDeleteTrack = null
+                    noticeDialogTitle = "No se pudo eliminar"
+                    noticeDialogMessage = outcome.message
+                }
+            }
+        }
+    }
+    proceedSystemDeleteRef.value = proceedSystemDelete
+
+    val startPermanentDeleteFlow: (AudioTrack) -> Unit = { track ->
+        if (MediaDeleteHelper.canOfferManageMediaSetting() &&
+            !MediaDeleteHelper.canManageMediaSilently(context) &&
+            !settings.manageMediaPromptShown
+        ) {
+            pendingManageMediaTrack = track
+            showManageMediaExplainDialog = true
+        } else {
+            proceedSystemDelete(track)
+        }
+    }
+
+    val runDriveActionWithToken: (String, PendingDriveAction, RemoteBackupSummary?) -> Unit = { token, action, summary ->
+        when (action) {
+            PendingDriveAction.AUTHORIZE_ONLY -> Unit
+            PendingDriveAction.BACKUP -> app.backupManager.launchBackupAsync(token)
+            PendingDriveAction.LOAD_LIST -> {
+                scope.launch { app.backupManager.loadAvailableBackups(token) }
+            }
+            PendingDriveAction.RESTORE -> {
+                if (summary != null) {
+                    app.backupManager.launchRestoreAsync(token, summary)
+                }
+            }
+        }
+    }
+
+    val driveResolutionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingDriveAction ?: PendingDriveAction.AUTHORIZE_ONLY
+        val summary = pendingRestoreSummary
+        pendingDriveAction = null
+        pendingRestoreSummary = null
+
+        if (result.resultCode == Activity.RESULT_OK) {
+            when (val outcome = app.backupManager.authManager.extractTokenFromResolutionIntent(result.data)) {
+                is DriveAuthOutcome.Authorized -> {
+                    scope.launch {
+                        app.backupManager.onDriveAuthorizationGranted()
+                        runDriveActionWithToken(outcome.accessToken, action, summary)
+                    }
+                }
+                is DriveAuthOutcome.Error -> {
+                    noticeDialogTitle = "Autorización de Google Drive"
+                    noticeDialogMessage = outcome.message
+                }
+                else -> Unit
+            }
+        } else {
+            noticeDialogTitle = "Permiso no concedido"
+            noticeDialogMessage = "No se otorgó permiso para acceder a Google Drive."
+        }
+    }
+
+    val triggerDriveAction: (PendingDriveAction, RemoteBackupSummary?) -> Unit = { action, summary ->
+        if (!backupState.account.isLinked) {
+            noticeDialogTitle = "Cuenta no vinculada"
+            noticeDialogMessage = "Inicia sesión primero con tu cuenta de Google en «Copia de seguridad y cuenta»."
+        } else {
+            scope.launch {
+                when (val outcome = app.backupManager.authManager.authorizeDriveScope()) {
+                    is DriveAuthOutcome.Authorized -> {
+                        app.backupManager.onDriveAuthorizationGranted()
+                        runDriveActionWithToken(outcome.accessToken, action, summary)
+                    }
+                    is DriveAuthOutcome.ResolutionRequired -> {
+                        pendingDriveAction = action
+                        pendingRestoreSummary = summary
+                        driveResolutionLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.intentSender).build()
+                        )
+                    }
+                    is DriveAuthOutcome.Error -> {
+                        noticeDialogTitle = "Error de Google Drive"
+                        noticeDialogMessage = outcome.message
+                    }
+                }
+            }
+        }
+    }
+
+    val legacyRestoreWriteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val summary = pendingRestoreSummary
+        if (granted && summary != null) {
+            triggerDriveAction(PendingDriveAction.RESTORE, summary)
+        } else {
+            pendingRestoreSummary = null
+            noticeDialogTitle = "Permiso de almacenamiento"
+            noticeDialogMessage = "Se requiere permiso de escritura en el almacenamiento para guardar las canciones restauradas."
+        }
+    }
+
+    val startRestoreFlow: (RemoteBackupSummary) -> Unit = { summary ->
+        if (!permissionState.audioGranted) {
+            onRequestPermission()
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingRestoreSummary = summary
+            legacyRestoreWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            triggerDriveAction(PendingDriveAction.RESTORE, summary)
+        }
+    }
 
     LaunchedEffect(playbackState.currentMediaId, tracks) {
         val currentTrack = tracks.find { it.id == playbackState.currentMediaId }
@@ -660,7 +896,89 @@ fun LumaNavHost(
                             onSetNotifications = { v -> scope.launch { app.preferences.setNotificationsEnabled(v) } },
                             onSetVisualizerMode = { m -> scope.launch { app.preferences.setVisualizerMode(m) } },
                             onSetSleepTimer = { mins -> app.playbackController.startSleepTimer(mins) },
-                            onOpenEqualizer = { navController.navigate("equalizer") }
+                            onOpenEqualizer = { navController.navigate("equalizer") },
+                            backupState = backupState,
+                            canManageMediaDirectly = MediaDeleteHelper.canManageMediaSilently(context),
+                            onOpenManageMediaSettings = {
+                                MediaDeleteHelper.createManageMediaSettingsIntent(context)?.let { intent ->
+                                    manageMediaSettingsLauncher.launch(intent)
+                                }
+                            },
+                            onGoogleSignIn = {
+                                val activity = context.findActivity()
+                                if (activity == null) {
+                                    noticeDialogTitle = "No disponible"
+                                    noticeDialogMessage = "No se encontró una actividad válida para abrir el selector de Google."
+                                } else {
+                                    scope.launch {
+                                        when (val signIn = app.backupManager.authManager.signInWithGoogle(activity)) {
+                                            is GoogleSignInOutcome.Success -> {
+                                                app.backupManager.onGoogleAccountSignedIn(signIn.profile)
+                                            }
+                                            is GoogleSignInOutcome.ConfigurationMissing -> {
+                                                noticeDialogTitle = "Configuración OAuth pendiente"
+                                                noticeDialogMessage = signIn.message
+                                            }
+                                            is GoogleSignInOutcome.Error -> {
+                                                noticeDialogTitle = "Inicio de sesión"
+                                                noticeDialogMessage = signIn.message
+                                            }
+                                            is GoogleSignInOutcome.Cancelled -> Unit
+                                        }
+                                    }
+                                }
+                            },
+                            onAuthorizeDrive = {
+                                triggerDriveAction(PendingDriveAction.AUTHORIZE_ONLY, null)
+                            },
+                            onUnlinkGoogleAccount = {
+                                scope.launch { app.backupManager.unlinkGoogleAccount() }
+                            },
+                            onStartBackupNow = {
+                                triggerDriveAction(PendingDriveAction.BACKUP, null)
+                            },
+                            onPauseBackup = {
+                                app.backupManager.pauseBackup()
+                            },
+                            onCancelBackupOrRestore = {
+                                app.backupManager.cancelActiveOperation()
+                            },
+                            onLoadBackupsList = {
+                                triggerDriveAction(PendingDriveAction.LOAD_LIST, null)
+                            },
+                            onRestoreBackup = { summary ->
+                                startRestoreFlow(summary)
+                            },
+                            onSetAutoBackupEnabled = { enabled ->
+                                scope.launch {
+                                    app.backupManager.updateAutoBackupConfig(
+                                        enabled = enabled,
+                                        wifiOnly = backupState.autoBackupWifiOnly,
+                                        frequency = backupState.autoBackupFrequency
+                                    )
+                                    if (enabled && !backupState.driveAuthorized) {
+                                        triggerDriveAction(PendingDriveAction.AUTHORIZE_ONLY, null)
+                                    }
+                                }
+                            },
+                            onSetAutoBackupWifiOnly = { wifiOnly ->
+                                scope.launch {
+                                    app.backupManager.updateAutoBackupConfig(
+                                        enabled = backupState.autoBackupEnabled,
+                                        wifiOnly = wifiOnly,
+                                        frequency = backupState.autoBackupFrequency
+                                    )
+                                }
+                            },
+                            onSetAutoBackupFrequency = { freq ->
+                                scope.launch {
+                                    app.backupManager.updateAutoBackupConfig(
+                                        enabled = backupState.autoBackupEnabled,
+                                        wifiOnly = backupState.autoBackupWifiOnly,
+                                        frequency = freq
+                                    )
+                                }
+                            }
                         )
                     }
 
@@ -691,6 +1009,16 @@ fun LumaNavHost(
                             app.audioSpectrumSink.visualizerActive = needSpectrum
                             onDispose {
                                 app.audioSpectrumSink.visualizerActive = false
+                            }
+                        }
+                        val currentAudioTrack = remember(playbackState.currentMediaId, playbackState.currentKind, tracks) {
+                            if (playbackState.currentKind == MediaKind.AUDIO) {
+                                tracks.find { it.id == playbackState.currentMediaId }
+                            } else null
+                        }
+                        LaunchedEffect(playbackState.currentMediaId, playbackState.queue.size) {
+                            if (playbackState.currentMediaId == null && playbackState.queue.isEmpty()) {
+                                navController.popBackStack()
                             }
                         }
                         ExpandedPlayerScreen(
@@ -724,7 +1052,11 @@ fun LumaNavHost(
                             onChangeVisualizerMode = { mode ->
                                 scope.launch { app.preferences.setVisualizerMode(mode) }
                             },
-                            onSetSleepTimer = { mins -> app.playbackController.startSleepTimer(mins) }
+                            onSetSleepTimer = { mins -> app.playbackController.startSleepTimer(mins) },
+                            canDeleteCurrentTrack = currentAudioTrack != null,
+                            onDeleteCurrentTrack = {
+                                currentAudioTrack?.let { startPermanentDeleteFlow(it) }
+                            }
                         )
                     }
 
@@ -808,5 +1140,68 @@ fun LumaNavHost(
                 }
             }
         }
+    }
+
+    if (showManageMediaExplainDialog) {
+        val queuedTrack = pendingManageMediaTrack
+        AlertDialog(
+            onDismissRequest = {
+                showManageMediaExplainDialog = false
+                pendingManageMediaTrack = null
+            },
+            title = { Text("Gestión multimedia directa (opcional)") },
+            text = {
+                Text(
+                    "En Android 12 o superior puedes conceder a Luma Player permiso de gestión multimedia para eliminar canciones confirmadas sin una ventana extra del sistema cada vez.\n\n" +
+                        "Si prefieres no activarlo, puedes continuar usando la confirmación estándar de Android."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showManageMediaExplainDialog = false
+                    scope.launch { app.preferences.setManageMediaPromptShown(true) }
+                    val intent = MediaDeleteHelper.createManageMediaSettingsIntent(context)
+                    if (intent != null) {
+                        manageMediaSettingsLauncher.launch(intent)
+                    } else if (queuedTrack != null) {
+                        pendingManageMediaTrack = null
+                        proceedSystemDelete(queuedTrack)
+                    }
+                }) {
+                    Text("Configurar permiso")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showManageMediaExplainDialog = false
+                    scope.launch { app.preferences.setManageMediaPromptShown(true) }
+                    pendingManageMediaTrack = null
+                    if (queuedTrack != null) {
+                        proceedSystemDelete(queuedTrack)
+                    }
+                }) {
+                    Text("Continuar sin permiso")
+                }
+            }
+        )
+    }
+
+    if (noticeDialogMessage != null) {
+        AlertDialog(
+            onDismissRequest = {
+                noticeDialogTitle = null
+                noticeDialogMessage = null
+            },
+            title = { Text(noticeDialogTitle ?: "Aviso") },
+            text = { Text(noticeDialogMessage.orEmpty()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    noticeDialogTitle = null
+                    noticeDialogMessage = null
+                }) {
+                    Text("Aceptar")
+                }
+            }
+        )
     }
 }

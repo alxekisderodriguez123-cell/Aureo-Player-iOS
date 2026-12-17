@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xanderai.lumaplayer.data.backup.BackupFrequency
+import com.xanderai.lumaplayer.data.backup.GoogleAccountProfile
 import com.xanderai.lumaplayer.data.model.AccentPreset
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
@@ -21,7 +23,9 @@ import com.xanderai.lumaplayer.data.model.RepeatMode
 import com.xanderai.lumaplayer.data.model.ThemeMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "luma_preferences")
 
@@ -77,7 +81,15 @@ data class AppSettings(
     val resumePlaybackOnStart: Boolean = true,
     val queueBehavior: QueueBehavior = QueueBehavior.REPLACE_WITH_LIST,
     val autoScanOnStart: Boolean = true,
-    val defaultSleepMinutes: Int = 0
+    val defaultSleepMinutes: Int = 0,
+    val manageMediaPromptShown: Boolean = false,
+    val googleAccountEmail: String = "",
+    val googleAccountName: String = "",
+    val googleAccountPhotoUrl: String? = null,
+    val driveAuthorized: Boolean = false,
+    val autoBackupEnabled: Boolean = false,
+    val autoBackupWifiOnly: Boolean = true,
+    val autoBackupFrequency: BackupFrequency = BackupFrequency.DAILY
 )
 
 @Immutable
@@ -159,6 +171,15 @@ class LumaPreferences(private val context: Context) {
         val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
         val REPEAT_MODE = stringPreferencesKey("repeat_mode")
         val VOLUME = floatPreferencesKey("volume")
+
+        val MANAGE_MEDIA_PROMPT_SHOWN = booleanPreferencesKey("manage_media_prompt_shown")
+        val GOOGLE_ACCOUNT_EMAIL = stringPreferencesKey("google_account_email")
+        val GOOGLE_ACCOUNT_NAME = stringPreferencesKey("google_account_name")
+        val GOOGLE_ACCOUNT_PHOTO = stringPreferencesKey("google_account_photo")
+        val DRIVE_AUTHORIZED = booleanPreferencesKey("drive_authorized")
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_BACKUP_WIFI_ONLY = booleanPreferencesKey("auto_backup_wifi_only")
+        val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -241,7 +262,17 @@ class LumaPreferences(private val context: Context) {
                 QueueBehavior.valueOf(prefs[Keys.QUEUE_BEHAVIOR] ?: QueueBehavior.REPLACE_WITH_LIST.name)
             }.getOrDefault(QueueBehavior.REPLACE_WITH_LIST),
             autoScanOnStart = prefs[Keys.AUTO_SCAN] ?: true,
-            defaultSleepMinutes = prefs[Keys.SLEEP_MINUTES] ?: 0
+            defaultSleepMinutes = prefs[Keys.SLEEP_MINUTES] ?: 0,
+            manageMediaPromptShown = prefs[Keys.MANAGE_MEDIA_PROMPT_SHOWN] ?: false,
+            googleAccountEmail = prefs[Keys.GOOGLE_ACCOUNT_EMAIL].orEmpty(),
+            googleAccountName = prefs[Keys.GOOGLE_ACCOUNT_NAME].orEmpty(),
+            googleAccountPhotoUrl = prefs[Keys.GOOGLE_ACCOUNT_PHOTO]?.takeIf { it.isNotBlank() },
+            driveAuthorized = prefs[Keys.DRIVE_AUTHORIZED] ?: false,
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: false,
+            autoBackupWifiOnly = prefs[Keys.AUTO_BACKUP_WIFI_ONLY] ?: true,
+            autoBackupFrequency = runCatching {
+                BackupFrequency.valueOf(prefs[Keys.AUTO_BACKUP_FREQUENCY] ?: BackupFrequency.DAILY.name)
+            }.getOrDefault(BackupFrequency.DAILY)
         )
     }
 
@@ -554,6 +585,198 @@ class LumaPreferences(private val context: Context) {
             it[Keys.SHUFFLE_ENABLED] = shuffle
             it[Keys.REPEAT_MODE] = repeat.name
             it[Keys.VOLUME] = volume
+        }
+    }
+
+    suspend fun setManageMediaPromptShown(shown: Boolean) {
+        context.dataStore.edit { it[Keys.MANAGE_MEDIA_PROMPT_SHOWN] = shown }
+    }
+
+    suspend fun setGoogleAccountProfile(profile: GoogleAccountProfile) {
+        context.dataStore.edit {
+            it[Keys.GOOGLE_ACCOUNT_EMAIL] = profile.email
+            it[Keys.GOOGLE_ACCOUNT_NAME] = profile.displayName
+            if (profile.photoUrl.isNullOrBlank()) it.remove(Keys.GOOGLE_ACCOUNT_PHOTO)
+            else it[Keys.GOOGLE_ACCOUNT_PHOTO] = profile.photoUrl
+        }
+    }
+
+    suspend fun clearGoogleAccount() {
+        context.dataStore.edit {
+            it.remove(Keys.GOOGLE_ACCOUNT_EMAIL)
+            it.remove(Keys.GOOGLE_ACCOUNT_NAME)
+            it.remove(Keys.GOOGLE_ACCOUNT_PHOTO)
+            it[Keys.DRIVE_AUTHORIZED] = false
+            it[Keys.AUTO_BACKUP_ENABLED] = false
+        }
+    }
+
+    suspend fun setDriveAuthorized(authorized: Boolean) {
+        context.dataStore.edit { it[Keys.DRIVE_AUTHORIZED] = authorized }
+    }
+
+    suspend fun setAutoBackupEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoBackupWifiOnly(wifiOnly: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_WIFI_ONLY] = wifiOnly }
+    }
+
+    suspend fun setAutoBackupFrequency(freq: BackupFrequency) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP_FREQUENCY] = freq.name }
+    }
+
+    suspend fun exportSettingsJson(): JSONObject {
+        val s = settingsFlow.first()
+        return JSONObject().apply {
+            put("themeMode", s.themeMode.name)
+            put("accentPreset", s.accentPreset.id)
+            put("backgroundBlur", s.backgroundBlur.toDouble())
+            put("backgroundDim", s.backgroundDim.toDouble())
+            put("backgroundBrightness", s.backgroundBrightness.toDouble())
+            put("cardTransparency", s.cardTransparency.toDouble())
+            put("glassBlurLevel", s.glassBlurLevel.toDouble())
+            put("animationsEnabled", s.animationsEnabled)
+            put("motionIntensity", s.motionIntensity.name)
+            put("reducedMotion", s.reducedMotion)
+            put("batterySaverMode", s.batterySaverMode)
+            put("hapticsEnabled", s.hapticsEnabled)
+            put("artworkAnimationEnabled", s.artworkAnimationEnabled)
+            put("dynamicBackgroundEnabled", s.dynamicBackgroundEnabled)
+            put("lightingEffectsEnabled", s.lightingEffectsEnabled)
+            put("visualizerEnabled", s.visualizerEnabled)
+            put("gestureSensitivity", s.gestureSensitivity.name)
+            put("libraryViewStyle", s.libraryViewStyle.name)
+            put("transitionSpeed", s.transitionSpeed.toDouble())
+            put("coverFlowPerspective", s.coverFlowPerspective.toDouble())
+            put("cardScale", s.cardScale.toDouble())
+            put("verticalStackEnabled", s.verticalStackEnabled)
+            put("verticalStackPerspective", s.verticalStackPerspective.toDouble())
+            put("verticalStackCardScale", s.verticalStackCardScale.toDouble())
+            put("verticalStackOverlap", s.verticalStackOverlap.toDouble())
+            put("verticalStackSpeed", s.verticalStackSpeed.toDouble())
+            put("verticalStackMotionIntensity", s.verticalStackMotionIntensity.name)
+            put("pinchZoomEnabled", s.pinchZoomEnabled)
+            put("songsZoomLevel", s.songsZoomLevel)
+            put("albumsZoomColumns", s.albumsZoomColumns)
+            put("artistsZoomColumns", s.artistsZoomColumns)
+            put("videosZoomColumns", s.videosZoomColumns)
+            put("playlistsZoomColumns", s.playlistsZoomColumns)
+            put("reactiveBackgroundEnabled", s.reactiveBackgroundEnabled)
+            put("dynamicColorsEnabled", s.dynamicColorsEnabled)
+            put("lyricsAutoScrollEnabled", s.lyricsAutoScrollEnabled)
+            put("lyricsKaraokeEnabled", s.lyricsKaraokeEnabled)
+            put("lyricsFontScale", s.lyricsFontScale.toDouble())
+            put("videoEffectsEnabled", s.videoEffectsEnabled)
+            put("gestureHapticsEnabled", s.gestureHapticsEnabled)
+            put("backgroundPlayback", s.backgroundPlayback)
+            put("notificationsEnabled", s.notificationsEnabled)
+            put("visualizerMode", s.visualizerMode.name)
+            put("gaplessPlayback", s.gaplessPlayback)
+            put("crossfadeSeconds", s.crossfadeSeconds)
+            put("resumePlaybackOnStart", s.resumePlaybackOnStart)
+            put("queueBehavior", s.queueBehavior.name)
+            put("autoScanOnStart", s.autoScanOnStart)
+        }
+    }
+
+    suspend fun exportEqualizerJson(): JSONObject {
+        val eq = equalizerFlow.first()
+        return JSONObject().apply {
+            put("enabled", eq.enabled)
+            put("presetName", eq.presetName)
+            put("bands", eq.bandLevelsMb.joinToString(","))
+            put("bassBoostStrength", eq.bassBoostStrength)
+            put("virtualizerStrength", eq.virtualizerStrength)
+        }
+    }
+
+    suspend fun importPreferencesFromJson(
+        settingsObj: JSONObject,
+        eqObj: JSONObject,
+        restoredBackgroundPath: String?
+    ) {
+        context.dataStore.edit { prefs ->
+            if (settingsObj.length() > 0) {
+                runCatching { ThemeMode.valueOf(settingsObj.optString("themeMode")) }.getOrNull()?.let {
+                    prefs[Keys.THEME_MODE] = it.name
+                }
+                AccentPreset.entries.find { it.id == settingsObj.optString("accentPreset") }?.let {
+                    prefs[Keys.ACCENT_PRESET] = it.id
+                }
+                if (settingsObj.has("backgroundBlur")) prefs[Keys.BG_BLUR] = settingsObj.optDouble("backgroundBlur", 0.35).toFloat().coerceIn(0f, 1f)
+                if (settingsObj.has("backgroundDim")) prefs[Keys.BG_DIM] = settingsObj.optDouble("backgroundDim", 0.42).toFloat().coerceIn(0f, 0.88f)
+                if (settingsObj.has("backgroundBrightness")) prefs[Keys.BG_BRIGHTNESS] = settingsObj.optDouble("backgroundBrightness", 1.0).toFloat().coerceIn(0.4f, 1.35f)
+                if (settingsObj.has("cardTransparency")) prefs[Keys.CARD_TRANSPARENCY] = settingsObj.optDouble("cardTransparency", 0.65).toFloat().coerceIn(0.15f, 1f)
+                if (settingsObj.has("glassBlurLevel")) prefs[Keys.GLASS_BLUR_LEVEL] = settingsObj.optDouble("glassBlurLevel", 0.72).toFloat().coerceIn(0f, 1f)
+                if (settingsObj.has("animationsEnabled")) prefs[Keys.ANIMATIONS_ENABLED] = settingsObj.optBoolean("animationsEnabled", true)
+                runCatching { MotionIntensity.valueOf(settingsObj.optString("motionIntensity")) }.getOrNull()?.let {
+                    prefs[Keys.MOTION_INTENSITY] = it.name
+                }
+                if (settingsObj.has("reducedMotion")) prefs[Keys.REDUCED_MOTION] = settingsObj.optBoolean("reducedMotion", false)
+                if (settingsObj.has("batterySaverMode")) prefs[Keys.BATTERY_SAVER_MODE] = settingsObj.optBoolean("batterySaverMode", false)
+                if (settingsObj.has("hapticsEnabled")) prefs[Keys.HAPTICS_ENABLED] = settingsObj.optBoolean("hapticsEnabled", true)
+                if (settingsObj.has("artworkAnimationEnabled")) prefs[Keys.ARTWORK_ANIMATION_ENABLED] = settingsObj.optBoolean("artworkAnimationEnabled", true)
+                if (settingsObj.has("dynamicBackgroundEnabled")) prefs[Keys.DYNAMIC_BACKGROUND_ENABLED] = settingsObj.optBoolean("dynamicBackgroundEnabled", true)
+                if (settingsObj.has("lightingEffectsEnabled")) prefs[Keys.LIGHTING_EFFECTS_ENABLED] = settingsObj.optBoolean("lightingEffectsEnabled", true)
+                if (settingsObj.has("visualizerEnabled")) prefs[Keys.VISUALIZER_ENABLED] = settingsObj.optBoolean("visualizerEnabled", true)
+                runCatching { GestureSensitivity.valueOf(settingsObj.optString("gestureSensitivity")) }.getOrNull()?.let {
+                    prefs[Keys.GESTURE_SENSITIVITY] = it.name
+                }
+                runCatching { LibraryViewStyle.valueOf(settingsObj.optString("libraryViewStyle")) }.getOrNull()?.let {
+                    prefs[Keys.LIBRARY_VIEW_STYLE] = it.name
+                    prefs[Keys.COVER_FLOW_ENABLED] = it == LibraryViewStyle.COVER_FLOW
+                }
+                if (settingsObj.has("transitionSpeed")) prefs[Keys.TRANSITION_SPEED] = settingsObj.optDouble("transitionSpeed", 1.0).toFloat().coerceIn(0.55f, 1.5f)
+                if (settingsObj.has("coverFlowPerspective")) prefs[Keys.COVER_FLOW_PERSPECTIVE] = settingsObj.optDouble("coverFlowPerspective", 0.78).toFloat().coerceIn(0.25f, 1.4f)
+                if (settingsObj.has("cardScale")) prefs[Keys.CARD_SCALE] = settingsObj.optDouble("cardScale", 1.0).toFloat().coerceIn(0.85f, 1.2f)
+                if (settingsObj.has("verticalStackEnabled")) prefs[Keys.VERTICAL_STACK_ENABLED] = settingsObj.optBoolean("verticalStackEnabled", false)
+                if (settingsObj.has("verticalStackPerspective")) prefs[Keys.VERTICAL_STACK_PERSPECTIVE] = settingsObj.optDouble("verticalStackPerspective", 0.85).toFloat().coerceIn(0.25f, 1.45f)
+                if (settingsObj.has("verticalStackCardScale")) prefs[Keys.VERTICAL_STACK_CARD_SCALE] = settingsObj.optDouble("verticalStackCardScale", 1.0).toFloat().coerceIn(0.85f, 1.20f)
+                if (settingsObj.has("verticalStackOverlap")) prefs[Keys.VERTICAL_STACK_OVERLAP] = settingsObj.optDouble("verticalStackOverlap", 0.34).toFloat().coerceIn(0f, 0.75f)
+                if (settingsObj.has("verticalStackSpeed")) prefs[Keys.VERTICAL_STACK_SPEED] = settingsObj.optDouble("verticalStackSpeed", 1.0).toFloat().coerceIn(0.55f, 1.50f)
+                runCatching { MotionIntensity.valueOf(settingsObj.optString("verticalStackMotionIntensity")) }.getOrNull()?.let {
+                    prefs[Keys.VERTICAL_STACK_MOTION_INTENSITY] = it.name
+                }
+                if (settingsObj.has("pinchZoomEnabled")) prefs[Keys.PINCH_ZOOM_ENABLED] = settingsObj.optBoolean("pinchZoomEnabled", true)
+                if (settingsObj.has("songsZoomLevel")) prefs[Keys.SONGS_ZOOM_LEVEL] = settingsObj.optInt("songsZoomLevel", 1).coerceIn(0, 2)
+                if (settingsObj.has("albumsZoomColumns")) prefs[Keys.ALBUMS_ZOOM_COLUMNS] = settingsObj.optInt("albumsZoomColumns", 2).coerceIn(1, 4)
+                if (settingsObj.has("artistsZoomColumns")) prefs[Keys.ARTISTS_ZOOM_COLUMNS] = settingsObj.optInt("artistsZoomColumns", 2).coerceIn(1, 4)
+                if (settingsObj.has("videosZoomColumns")) prefs[Keys.VIDEOS_ZOOM_COLUMNS] = settingsObj.optInt("videosZoomColumns", 2).coerceIn(1, 3)
+                if (settingsObj.has("playlistsZoomColumns")) prefs[Keys.PLAYLISTS_ZOOM_COLUMNS] = settingsObj.optInt("playlistsZoomColumns", 1).coerceIn(1, 2)
+                if (settingsObj.has("reactiveBackgroundEnabled")) prefs[Keys.REACTIVE_BG_ENABLED] = settingsObj.optBoolean("reactiveBackgroundEnabled", true)
+                if (settingsObj.has("dynamicColorsEnabled")) prefs[Keys.DYNAMIC_COLORS_ENABLED] = settingsObj.optBoolean("dynamicColorsEnabled", true)
+                if (settingsObj.has("lyricsAutoScrollEnabled")) prefs[Keys.LYRICS_AUTO_SCROLL] = settingsObj.optBoolean("lyricsAutoScrollEnabled", true)
+                if (settingsObj.has("lyricsKaraokeEnabled")) prefs[Keys.LYRICS_KARAOKE] = settingsObj.optBoolean("lyricsKaraokeEnabled", true)
+                if (settingsObj.has("lyricsFontScale")) prefs[Keys.LYRICS_FONT_SCALE] = settingsObj.optDouble("lyricsFontScale", 1.0).toFloat().coerceIn(0.85f, 1.35f)
+                if (settingsObj.has("videoEffectsEnabled")) prefs[Keys.VIDEO_EFFECTS_ENABLED] = settingsObj.optBoolean("videoEffectsEnabled", true)
+                if (settingsObj.has("gestureHapticsEnabled")) prefs[Keys.GESTURE_HAPTICS_ENABLED] = settingsObj.optBoolean("gestureHapticsEnabled", true)
+                if (settingsObj.has("backgroundPlayback")) prefs[Keys.BACKGROUND_PLAYBACK] = settingsObj.optBoolean("backgroundPlayback", true)
+                if (settingsObj.has("notificationsEnabled")) prefs[Keys.NOTIFICATIONS_ENABLED] = settingsObj.optBoolean("notificationsEnabled", true)
+                runCatching { VisualizerMode.valueOf(settingsObj.optString("visualizerMode")) }.getOrNull()?.let {
+                    prefs[Keys.VISUALIZER_MODE] = it.name
+                }
+                if (settingsObj.has("gaplessPlayback")) prefs[Keys.GAPLESS_PLAYBACK] = settingsObj.optBoolean("gaplessPlayback", true)
+                if (settingsObj.has("crossfadeSeconds")) prefs[Keys.CROSSFADE_SECONDS] = settingsObj.optInt("crossfadeSeconds", 0).coerceIn(0, 12)
+                if (settingsObj.has("resumePlaybackOnStart")) prefs[Keys.RESUME_ON_START] = settingsObj.optBoolean("resumePlaybackOnStart", true)
+                runCatching { QueueBehavior.valueOf(settingsObj.optString("queueBehavior")) }.getOrNull()?.let {
+                    prefs[Keys.QUEUE_BEHAVIOR] = it.name
+                }
+                if (settingsObj.has("autoScanOnStart")) prefs[Keys.AUTO_SCAN] = settingsObj.optBoolean("autoScanOnStart", true)
+            }
+
+            if (!restoredBackgroundPath.isNullOrBlank()) {
+                prefs[Keys.CUSTOM_BG_PATH] = restoredBackgroundPath
+            }
+
+            if (eqObj.length() > 0) {
+                if (eqObj.has("enabled")) prefs[Keys.EQ_ENABLED] = eqObj.optBoolean("enabled", true)
+                eqObj.optString("presetName", "").takeIf { it.isNotBlank() }?.let { prefs[Keys.EQ_PRESET] = it }
+                eqObj.optString("bands", "").takeIf { it.isNotBlank() }?.let { prefs[Keys.EQ_BANDS] = it }
+                if (eqObj.has("bassBoostStrength")) prefs[Keys.EQ_BASS_BOOST] = eqObj.optInt("bassBoostStrength", 350)
+                if (eqObj.has("virtualizerStrength")) prefs[Keys.EQ_VIRTUALIZER] = eqObj.optInt("virtualizerStrength", 300)
+            }
         }
     }
 }

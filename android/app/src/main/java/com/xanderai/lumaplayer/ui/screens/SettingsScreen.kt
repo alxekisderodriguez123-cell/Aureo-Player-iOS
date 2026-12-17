@@ -24,10 +24,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -44,6 +51,8 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
@@ -56,10 +65,13 @@ import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VideoSettings
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -83,6 +95,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.xanderai.lumaplayer.data.backup.BackupFrequency
+import com.xanderai.lumaplayer.data.backup.BackupUiState
+import com.xanderai.lumaplayer.data.backup.RemoteBackupSummary
+import com.xanderai.lumaplayer.data.backup.SyncOperationType
 import com.xanderai.lumaplayer.data.model.AccentPreset
 import com.xanderai.lumaplayer.data.model.DuplicateGroup
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
@@ -94,6 +110,7 @@ import com.xanderai.lumaplayer.data.model.SleepTimerState
 import com.xanderai.lumaplayer.data.model.ThemeMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
 import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.data.repository.MediaDeleteHelper
 import com.xanderai.lumaplayer.data.repository.ScanSummary
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
@@ -101,6 +118,9 @@ import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -163,7 +183,21 @@ fun SettingsScreen(
     onSetNotifications: (Boolean) -> Unit,
     onSetVisualizerMode: (VisualizerMode) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
-    onOpenEqualizer: () -> Unit
+    onOpenEqualizer: () -> Unit,
+    backupState: BackupUiState = BackupUiState(),
+    canManageMediaDirectly: Boolean = false,
+    onOpenManageMediaSettings: () -> Unit = {},
+    onGoogleSignIn: () -> Unit = {},
+    onAuthorizeDrive: () -> Unit = {},
+    onUnlinkGoogleAccount: () -> Unit = {},
+    onStartBackupNow: () -> Unit = {},
+    onPauseBackup: () -> Unit = {},
+    onCancelBackupOrRestore: () -> Unit = {},
+    onLoadBackupsList: () -> Unit = {},
+    onRestoreBackup: (RemoteBackupSummary) -> Unit = {},
+    onSetAutoBackupEnabled: (Boolean) -> Unit = {},
+    onSetAutoBackupWifiOnly: (Boolean) -> Unit = {},
+    onSetAutoBackupFrequency: (BackupFrequency) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val haptics = rememberLumaHaptics()
@@ -173,6 +207,10 @@ fun SettingsScreen(
     var showQueueBehaviorDialog by remember { mutableStateOf(false) }
     var showDuplicatesDialog by remember { mutableStateOf(false) }
     var showExcludedDialog by remember { mutableStateOf(false) }
+    var showRestorePickerDialog by remember { mutableStateOf(false) }
+    var showUnlinkConfirmDialog by remember { mutableStateOf(false) }
+    var selectedBackupForConfirm by remember { mutableStateOf<RemoteBackupSummary?>(null) }
+    var showFailedTracksDialog by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -843,6 +881,483 @@ fun SettingsScreen(
                     valueText = "Recargar",
                     onClick = onClearArtworkCache
                 )
+                if (MediaDeleteHelper.canOfferManageMediaSetting()) {
+                    SettingsNavRow(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        title = "Gestión multimedia directa",
+                        valueText = if (canManageMediaDirectly) "Concedida" else "Opcional",
+                        onClick = onOpenManageMediaSettings
+                    )
+                }
+            }
+        }
+
+        // 4B. COPIA DE SEGURIDAD Y CUENTA (GOOGLE DRIVE)
+        SectionLabel("Copia de seguridad y cuenta")
+
+        LiquidGlassCard(cornerRadius = 22.dp, tier = LumaGlassTier.CARD) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Linked Google Account header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(palette.accentPrimary.copy(alpha = 0.18f))
+                            .border(1.dp, palette.glassHighlightBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!backupState.account.photoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = backupState.account.photoUrl,
+                                contentDescription = "Avatar de Google",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = palette.accentSecondary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (backupState.account.isLinked) {
+                                backupState.account.displayName.ifBlank { backupState.account.email }
+                            } else {
+                                "Sin cuenta vinculada"
+                            },
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (backupState.account.isLinked) {
+                                backupState.account.email
+                            } else {
+                                "Vincula Google para guardar canciones, playlists y ajustes en Google Drive"
+                            },
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Drive authorization status pill + Account button
+                if (!backupState.account.isLinked) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accentPrimary)
+                            .clickable {
+                                haptics.impact()
+                                onGoogleSignIn()
+                            }
+                            .padding(vertical = 12.dp, horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Iniciar sesión con Google",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (backupState.driveAuthorized) {
+                                    Color(0xFF34D399).copy(alpha = 0.14f)
+                                } else {
+                                    palette.glassSurfaceStrong
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (backupState.driveAuthorized) {
+                                    Color(0xFF34D399).copy(alpha = 0.42f)
+                                } else {
+                                    palette.glassSubtleBorder
+                                },
+                                RoundedCornerShape(14.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (backupState.driveAuthorized) {
+                                Icons.Rounded.CloudDone
+                            } else {
+                                Icons.Rounded.CloudOff
+                            },
+                            contentDescription = null,
+                            tint = if (backupState.driveAuthorized) Color(0xFF34D399) else palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (backupState.driveAuthorized) {
+                                    "Google Drive conectado"
+                                } else {
+                                    "Permiso de Google Drive pendiente"
+                                },
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (backupState.driveAuthorized) {
+                                    "Acceso limitado a la carpeta «Luma Player Backups»"
+                                } else {
+                                    "Autoriza acceso solo a la carpeta de copias de Luma Player"
+                                },
+                                color = palette.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (!backupState.driveAuthorized) {
+                            TextButton(onClick = {
+                                haptics.impact()
+                                onAuthorizeDrive()
+                            }) {
+                                Text("Autorizar", color = palette.accentSecondary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    // Backup summary metrics
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.glassSurface)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        BackupInfoRow(
+                            label = "Última copia",
+                            value = if (backupState.lastBackupAt > 0L) {
+                                formatBackupDate(backupState.lastBackupAt)
+                            } else {
+                                "Sin copias completadas"
+                            }
+                        )
+                        BackupInfoRow(
+                            label = "Canciones respaldadas",
+                            value = "${maxOf(backupState.lastBackupSongs, backupState.syncedTracksCount)}"
+                        )
+                        BackupInfoRow(
+                            label = "Tamaño total de copia",
+                            value = if (backupState.lastBackupBytes > 0L) {
+                                formatBackupBytes(backupState.lastBackupBytes)
+                            } else {
+                                "0 MB"
+                            }
+                        )
+                        if (backupState.pendingOrFailedCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.danger.copy(alpha = 0.14f))
+                                    .clickable { showFailedTracksDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "${backupState.pendingOrFailedCount} archivo(s) pendientes o con error",
+                                        color = palette.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Text("Ver", color = palette.accentSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    // Active upload / restore / paused progress
+                    if (backupState.isBusy || backupState.isPaused) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.accentPrimary.copy(alpha = 0.12f))
+                                .border(1.dp, palette.accentSecondary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = backupState.currentPhaseLabel.ifBlank { "Procesando copia de seguridad…" },
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (backupState.currentItemName.isNotBlank()) {
+                                Text(
+                                    text = backupState.currentItemName,
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { backupState.progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = palette.accentSecondary,
+                                trackColor = palette.glassSubtleBorder
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${backupState.processedItems}/${backupState.totalItems} archivos",
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = "${formatBackupBytes(backupState.transferredBytes)} / ${formatBackupBytes(backupState.totalBytes)}",
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (backupState.operationType == SyncOperationType.BACKING_UP) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            onPauseBackup()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Pausar")
+                                    }
+                                } else if (backupState.operationType == SyncOperationType.PAUSED_BACKUP) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.impact()
+                                            onStartBackupNow()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reanudar")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        onCancelBackupOrRestore()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Cancel, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Cancelar", color = palette.danger)
+                                }
+                            }
+                        }
+                    }
+
+                    // Primary Backup & Restore Actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (!backupState.isBusy) palette.accentPrimary else palette.glassSubtleBorder
+                                )
+                                .clickable(enabled = !backupState.isBusy) {
+                                    haptics.impact()
+                                    onStartBackupNow()
+                                }
+                                .padding(vertical = 12.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                Text(
+                                    text = if (backupState.isPaused) "Reanudar copia" else "Hacer copia",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.glassSurfaceStrong)
+                                .clickable(enabled = !backupState.isBusy) {
+                                    haptics.tick()
+                                    showRestorePickerDialog = true
+                                    onLoadBackupsList()
+                                }
+                                .padding(vertical = 12.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(17.dp))
+                                Text(
+                                    text = "Restaurar",
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    // Auto-backup settings
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Sync,
+                        title = "Copia automática",
+                        subtitle = "Respalda canciones nuevas, playlists y ajustes en segundo plano",
+                        checked = backupState.autoBackupEnabled,
+                        horizontalPadding = 0.dp,
+                        onCheckedChange = {
+                            haptics.tick()
+                            onSetAutoBackupEnabled(it)
+                        }
+                    )
+                    if (backupState.autoBackupEnabled) {
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Wifi,
+                            title = "Solo mediante Wi-Fi",
+                            subtitle = "Evita consumo de datos móviles al subir archivos",
+                            checked = backupState.autoBackupWifiOnly,
+                            horizontalPadding = 0.dp,
+                            onCheckedChange = {
+                                haptics.tick()
+                                onSetAutoBackupWifiOnly(it)
+                            }
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Frecuencia automática", color = palette.textSecondary, fontSize = 12.sp)
+                            SegmentedChoiceRow(
+                                options = listOf(
+                                    BackupFrequency.DAILY to "Diaria",
+                                    BackupFrequency.EVERY_3_DAYS to "Cada 3 días",
+                                    BackupFrequency.WEEKLY to "Semanal"
+                                ),
+                                selected = backupState.autoBackupFrequency,
+                                onSelect = { freq ->
+                                    haptics.tick()
+                                    onSetAutoBackupFrequency(freq)
+                                }
+                            )
+                        }
+                    }
+
+                    // Unlink Account
+                    TextButton(
+                        onClick = { showUnlinkConfirmDialog = true },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Desvincular cuenta de Google", color = palette.danger, fontSize = 12.sp)
+                    }
+                }
+
+                if (!backupState.lastError.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.danger.copy(alpha = 0.14f))
+                            .border(1.dp, palette.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = backupState.lastError,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                } else if (!backupState.lastStatusMessage.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accentPrimary.copy(alpha = 0.14f))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = backupState.lastStatusMessage,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
             }
         }
 
@@ -1065,6 +1580,163 @@ fun SettingsScreen(
                 TextButton(onClick = { showAboutDialog = false }) { Text("Aceptar") }
             }
         )
+    }
+
+    if (showRestorePickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestorePickerDialog = false },
+            title = { Text("Copias en Google Drive") },
+            text = {
+                when {
+                    backupState.isLoadingBackups -> {
+                        Text("Buscando copias disponibles en «Luma Player Backups»…", fontSize = 13.sp)
+                    }
+                    backupState.availableBackups.isEmpty() -> {
+                        Text(
+                            "No se encontraron copias de seguridad en la carpeta «Luma Player Backups» de tu Google Drive.",
+                            fontSize = 13.sp
+                        )
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            backupState.availableBackups.forEach { summary ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(palette.glassSurface)
+                                        .clickable {
+                                            showRestorePickerDialog = false
+                                            selectedBackupForConfirm = summary
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = formatBackupDate(summary.createdAt),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${summary.totalSongs} canciones · ${formatBackupBytes(summary.totalBytes)} · ${summary.deviceName}",
+                                            fontSize = 11.sp,
+                                            color = palette.textMuted
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = palette.accentSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onLoadBackupsList() }) { Text("Actualizar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestorePickerDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    selectedBackupForConfirm?.let { targetSummary ->
+        AlertDialog(
+            onDismissRequest = { selectedBackupForConfirm = null },
+            title = { Text("Restaurar copia de seguridad") },
+            text = {
+                Text(
+                    "Se restaurará la copia del ${formatBackupDate(targetSummary.createdAt)} " +
+                        "(${targetSummary.totalSongs} canciones, ${formatBackupBytes(targetSummary.totalBytes)}).\n\n" +
+                        "Los archivos que ya existan de forma idéntica en este dispositivo se conservarán sin duplicar, y se recuperarán playlists, favoritos, historial y configuración."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val chosen = targetSummary
+                    selectedBackupForConfirm = null
+                    onRestoreBackup(chosen)
+                }) {
+                    Text("Restaurar ahora", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedBackupForConfirm = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showUnlinkConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnlinkConfirmDialog = false },
+            title = { Text("Desvincular cuenta de Google") },
+            text = {
+                Text("Se cerrará la sesión de Google y se pausará la sincronización automática. Toda tu música, playlists, favoritos y ajustes locales permanecerán en tu dispositivo.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUnlinkConfirmDialog = false
+                    onUnlinkGoogleAccount()
+                }) {
+                    Text("Desvincular", color = palette.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnlinkConfirmDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showFailedTracksDialog) {
+        AlertDialog(
+            onDismissRequest = { showFailedTracksDialog = false },
+            title = { Text("Archivos pendientes o con error") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (backupState.failedTrackMessages.isEmpty()) {
+                        Text("Hay ${backupState.pendingOrFailedCount} archivo(s) pausados pendientes de reanudar.", fontSize = 13.sp)
+                    } else {
+                        backupState.failedTrackMessages.forEach { msg ->
+                            Text("• $msg", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFailedTracksDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BackupInfoRow(label: String, value: String) {
+    val palette = LocalLumaPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = palette.textSecondary, fontSize = 12.sp)
+        Text(value, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun formatBackupDate(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Sin fecha"
+    return SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault()).format(Date(timestampMs))
+}
+
+private fun formatBackupBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format(Locale.getDefault(), "%.2f GB", gb)
+        mb >= 1.0 -> String.format(Locale.getDefault(), "%.1f MB", mb)
+        else -> String.format(Locale.getDefault(), "%.0f KB", kb.coerceAtLeast(1.0))
     }
 }
 

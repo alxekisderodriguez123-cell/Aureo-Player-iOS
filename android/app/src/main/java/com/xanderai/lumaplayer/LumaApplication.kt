@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.xanderai.lumaplayer.data.backup.LumaBackupManager
 import com.xanderai.lumaplayer.data.local.LumaDatabase
 import com.xanderai.lumaplayer.data.preferences.LumaPreferences
 import com.xanderai.lumaplayer.data.repository.ArtworkCacheManager
@@ -28,6 +29,8 @@ class LumaApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var repository: LumaRepository
         private set
+    lateinit var backupManager: LumaBackupManager
+        private set
     lateinit var audioSpectrumSink: AudioSpectrumSink
         private set
     lateinit var equalizerManager: EqualizerManager
@@ -42,6 +45,7 @@ class LumaApplication : Application(), ImageLoaderFactory {
         artworkCacheManager = ArtworkCacheManager(this)
         scanner = MediaStoreScanner(this, artworkCacheManager)
         repository = LumaRepository(this, scanner, database, artworkCacheManager)
+        backupManager = LumaBackupManager(this, database, repository, preferences)
         audioSpectrumSink = AudioSpectrumSink()
         equalizerManager = EqualizerManager()
         playbackController = PlaybackController(this, repository, preferences)
