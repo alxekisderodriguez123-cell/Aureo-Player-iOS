@@ -5,6 +5,18 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH").orEmpty()
+val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+val keyAliasValue = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
+val keyPasswordValue = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+
+val permanentSigningReady =
+    keystorePath.isNotBlank() &&
+    keystorePassword.isNotBlank() &&
+    keyAliasValue.isNotBlank() &&
+    keyPasswordValue.isNotBlank() &&
+    file(keystorePath).exists()
+
 android {
     namespace = "com.xanderai.lumaplayer"
     compileSdk = 35
@@ -17,28 +29,56 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         vectorDrawables {
             useSupportLibrary = true
         }
 
-        val webClientId = (project.findProperty("LUMA_GOOGLE_WEB_CLIENT_ID") as? String)
-            ?.trim()
-            .orEmpty()
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$webClientId\"")
+        val webClientId = (
+            System.getenv("LUMA_GOOGLE_WEB_CLIENT_ID")
+                ?: project.findProperty("LUMA_GOOGLE_WEB_CLIENT_ID") as? String
+            ).orEmpty().trim()
+
+        buildConfigField(
+            "String",
+            "GOOGLE_WEB_CLIENT_ID",
+            "\"$webClientId\""
+        )
+    }
+
+    signingConfigs {
+        create("permanent") {
+            if (permanentSigningReady) {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+
+            if (permanentSigningReady) {
+                signingConfig = signingConfigs.getByName("permanent")
+            }
+
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+
+            if (permanentSigningReady) {
+                signingConfig = signingConfigs.getByName("permanent")
+            }
         }
     }
 
@@ -100,7 +140,7 @@ dependencies {
     // DataStore Preferences
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
-    // Image Loading (Album Arts & Video Thumbnails)
+    // Image Loading
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
@@ -109,13 +149,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
-    // Google Sign-In (Credential Manager + GIS) & OAuth Authorization for Google Drive
+    // Google Sign-In and OAuth
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.android.gms:play-services-auth:21.3.0")
 
-    // Lightweight streaming HTTP client (Google Drive REST v3) & WorkManager auto-backup
+    // Google Drive REST v3 and WorkManager
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
