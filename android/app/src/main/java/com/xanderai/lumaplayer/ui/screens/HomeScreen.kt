@@ -1,6 +1,9 @@
 package com.xanderai.lumaplayer.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,12 +48,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -67,8 +78,10 @@ import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.VideoItem
+import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
+import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.LumaLogoMark
@@ -76,7 +89,11 @@ import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.MissingMediaCategoryBanner
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
+import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 
@@ -89,11 +106,14 @@ fun HomeScreen(
     videos: List<VideoItem>,
     playlists: List<Playlist>,
     favoriteCount: Int,
+    customOrders: Map<String, List<String>> = emptyMap(),
+    onSaveCustomOrder: (String, List<String>) -> Unit = { _, _ -> },
     permissionState: MediaPermissionState,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenSearch: () -> Unit,
     onNavigateMusic: () -> Unit,
+    onNavigateFavorites: () -> Unit = onNavigateMusic,
     onNavigateVideos: () -> Unit,
     onNavigatePlaylists: () -> Unit,
     onNavigateQueue: () -> Unit,
@@ -113,12 +133,56 @@ fun HomeScreen(
     val density = LocalDensity.current
     val videoThumbW = remember(density) { with(density) { 184.dp.roundToPx() } }
     val videoThumbH = remember(density) { with(density) { 108.dp.roundToPx() } }
-    val featuredRecents = remember(recentTracks, tracks) {
-        if (recentTracks.isNotEmpty()) recentTracks.take(12) else tracks.take(12)
+
+    val orderedTracks = remember(tracks, customOrders["songs"]) {
+        applyCustomOrder(tracks, customOrders["songs"]) { it.id.toString() }
     }
-    val featuredAlbums = remember(albums) { albums.take(10) }
-    val recentVideos = remember(videos) { videos.take(10) }
-    val topPlaylists = remember(playlists) { playlists.take(4) }
+    val featuredRecents = remember(recentTracks, orderedTracks) {
+        if (recentTracks.isNotEmpty()) recentTracks.take(12) else orderedTracks.take(12)
+    }
+    val featuredAlbums = remember(albums, customOrders["albums"]) {
+        applyCustomOrder(albums, customOrders["albums"]) { "${it.albumId}_${it.name}" }.take(10)
+    }
+    val recentVideos = remember(videos, customOrders["videos"]) {
+        applyCustomOrder(videos, customOrders["videos"]) { it.id.toString() }.take(10)
+    }
+    val orderedPlaylists = remember(playlists, customOrders["playlists"]) {
+        applyCustomOrder(playlists, customOrders["playlists"]) { it.id.toString() }
+    }
+    var homePlaylists by remember(orderedPlaylists) {
+        mutableStateOf(orderedPlaylists.take(6))
+    }
+
+    val showPartialBanner = !permissionState.hasAllAccess && permissionState.promptCompleted
+    val homeHeaderCount = 6 +
+        (if (showPartialBanner) 1 else 0) +
+        (if (featuredAlbums.isNotEmpty()) 1 else 0) +
+        (if (recentVideos.isNotEmpty()) 1 else 0)
+
+    val playlistDragState = rememberLazyListDragReorderState(
+        listState = listState,
+        itemKeyPrefix = "home_pl_",
+        headerCount = { homeHeaderCount },
+        dataCount = { homePlaylists.size },
+        onMove = { from, to ->
+            if (from in homePlaylists.indices && to in homePlaylists.indices && from != to) {
+                val mutable = homePlaylists.toMutableList()
+                val moved = mutable.removeAt(from)
+                mutable.add(to, moved)
+                homePlaylists = mutable
+                haptics.tick()
+            }
+        },
+        onDragStopped = {
+            val movedIds = homePlaylists.map { it.id.toString() }
+            val movedSet = movedIds.toHashSet()
+            val tailIds = orderedPlaylists.map { it.id.toString() }.filter { it !in movedSet }
+            onSaveCustomOrder("playlists", movedIds + tailIds)
+        }
+    )
+
+    val useVerticalWheel = effects.effectiveVerticalWheel && playlistDragState.draggingKey == null
+    val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(listState, useVerticalWheel)
 
     if (!permissionState.hasAnyAccess && permissionState.promptCompleted) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -217,7 +281,7 @@ fun HomeScreen(
                 listOf(
                     Triple("Cola (${playbackState.queue.size})", Icons.Rounded.QueueMusic, onNavigateQueue),
                     Triple("Ecualizador", Icons.Rounded.Equalizer, onNavigateEqualizer),
-                    Triple("Favoritos ($favoriteCount)", Icons.Rounded.Favorite, onNavigateMusic),
+                    Triple("Favoritos ($favoriteCount)", Icons.Rounded.Favorite, onNavigateFavorites),
                     Triple("Explorar", Icons.Rounded.Explore, onOpenSearch)
                 )
             }
@@ -631,108 +695,177 @@ fun HomeScreen(
             }
         }
 
-        // Tus Playlists
-        item(key = "home_playlists_section", contentType = "playlists") {
-            Column {
-                SectionHeader(
-                    title = "Tus playlists",
-                    actionLabel = "Ver todo",
-                    onAction = onNavigatePlaylists
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LiquidGlassCard(
-                        tier = LumaGlassTier.ROW,
-                        onClick = onNavigateMusic
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF9C6BFF), Color(0xFFFF5E9E))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Favorite,
-                                    contentDescription = "Favoritos",
-                                    tint = Color.White
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Favoritos",
-                                    color = palette.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "$favoriteCount canciones",
-                                    color = palette.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = palette.textMuted
-                            )
-                        }
-                    }
+        // Tus Playlists Header
+        item(key = "home_playlists_header", contentType = "section_header") {
+            SectionHeader(
+                title = "Tus playlists",
+                actionLabel = "Ver todo",
+                onAction = onNavigatePlaylists
+            )
+        }
 
-                    topPlaylists.forEach { playlist ->
-                        LiquidGlassCard(
-                            tier = LumaGlassTier.ROW,
-                            onClick = { onOpenPlaylist(playlist.id) }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ArtworkThumbnail(
-                                    artUri = playlist.tracks.firstOrNull()?.albumArtUri,
-                                    title = playlist.name,
-                                    modifier = Modifier.size(48.dp),
-                                    cornerRadius = 14.dp,
-                                    targetSizeDp = 48.dp
+        // Favoritos Dedicated Card
+        item(key = "home_favorites_card", contentType = "favorites_card") {
+            LiquidGlassCard(
+                tier = LumaGlassTier.ROW,
+                onClick = {
+                    haptics.tick()
+                    onNavigateFavorites()
+                },
+                modifier = Modifier.padding(horizontal = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF9C6BFF), Color(0xFFFF5E9E))
                                 )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = playlist.name,
-                                        color = palette.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "${playlist.tracks.size} canciones",
-                                        color = palette.textSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = palette.textMuted
-                                )
-                            }
-                        }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = "Favoritos",
+                            tint = Color.White
+                        )
                     }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Favoritos",
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "$favoriteCount canciones",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted
+                    )
+                }
+            }
+        }
+
+        // Reorderable Playlists Cards
+        itemsIndexed(
+            items = homePlaylists,
+            key = { _, pl -> "home_pl_${pl.id}" },
+            contentType = { _, _ -> "home_playlist_card" }
+        ) { idx, playlist ->
+            val itemKey = "home_pl_${playlist.id}"
+            val itemListIndex = homeHeaderCount + idx
+            val isDragging = playlistDragState.isDragging(itemKey)
+            val isWheelCentered = useVerticalWheel && itemListIndex == wheelCenteredIndex
+            val dragScale by animateFloatAsState(
+                targetValue = if (isDragging && effects.effectiveAnimations) 1.03f else 1f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                label = "home_pl_drag_scale"
+            )
+
+            LiquidGlassCard(
+                tier = if (isDragging || isWheelCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                strong = isDragging || isWheelCentered,
+                enableBackdropBlur = false,
+                onClick = {
+                    if (playlistDragState.draggingKey == null) {
+                        haptics.tick()
+                        onOpenPlaylist(playlist.id)
+                    }
+                },
+                modifier = Modifier
+                    .padding(horizontal = 18.dp)
+                    .then(if (isDragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
+                    .zIndex(verticalWheelZIndex(itemListIndex, wheelCenteredIndex, useVerticalWheel, isDragging))
+                    .verticalWheel3DEffect(
+                        listState = listState,
+                        itemIndex = itemListIndex,
+                        enabled = useVerticalWheel,
+                        isDragging = isDragging,
+                        itemSpacingDp = 18.dp
+                    )
+                    .graphicsLayer {
+                        translationY += playlistDragState.currentDisplacementFor(itemKey)
+                        scaleX *= dragScale
+                        scaleY *= dragScale
+                    }
+                    .then(
+                        if (isDragging) {
+                            Modifier.border(
+                                BorderStroke(1.5.dp, palette.accentSecondary.copy(alpha = 0.85f)),
+                                RoundedCornerShape(20.dp)
+                            )
+                        } else Modifier
+                    )
+                    .pointerInput(playlistDragState, itemKey) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                playlistDragState.startDrag(itemKey, idx)
+                                haptics.impact()
+                            },
+                            onDragEnd = { playlistDragState.endDrag() },
+                            onDragCancel = { playlistDragState.endDrag() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                playlistDragState.onDragBy(dragAmount.y)
+                            }
+                        )
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtworkThumbnail(
+                        artUri = playlist.tracks.firstOrNull()?.albumArtUri,
+                        title = playlist.name,
+                        modifier = Modifier.size(48.dp),
+                        cornerRadius = 14.dp,
+                        targetSizeDp = 48.dp
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlist.name,
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${playlist.tracks.size} canciones",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (isDragging) {
+                        DragPositionBadge(
+                            positionOneBased = idx + 1,
+                            accentColor = palette.accentSecondary,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.textMuted
+                    )
                 }
             }
         }

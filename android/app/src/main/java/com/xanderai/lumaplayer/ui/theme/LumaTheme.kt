@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.xanderai.lumaplayer.data.model.AccentPreset
 import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
+import com.xanderai.lumaplayer.data.model.LibraryViewStyle
 import com.xanderai.lumaplayer.data.model.MotionIntensity
 import com.xanderai.lumaplayer.data.model.ThemeMode
 import com.xanderai.lumaplayer.data.preferences.AppSettings
@@ -63,6 +64,8 @@ data class LumaEffectsConfig(
     val glassBlurLevel: Float = 0.72f,
     val gestureSensitivity: GestureSensitivity = GestureSensitivity.MEDIUM,
     val coverFlowEnabled: Boolean = true,
+    val libraryViewStyle: LibraryViewStyle = LibraryViewStyle.COVER_FLOW,
+    val transitionSpeed: Float = 1.0f,
     val coverFlowPerspective: Float = 0.78f,
     val cardScale: Float = 1.0f,
     val pinchZoomEnabled: Boolean = true,
@@ -92,8 +95,14 @@ data class LumaEffectsConfig(
     val effectiveArtworkMotion: Boolean
         get() = artworkAnimationEnabled && !reducedMotion && !batterySaverMode
 
+    val effectiveViewStyle: LibraryViewStyle
+        get() = if (batterySaverMode) LibraryViewStyle.TRADITIONAL else libraryViewStyle
+
     val effectiveCoverFlow: Boolean
-        get() = coverFlowEnabled && !batterySaverMode
+        get() = effectiveViewStyle == LibraryViewStyle.COVER_FLOW && coverFlowEnabled && !batterySaverMode
+
+    val effectiveVerticalWheel: Boolean
+        get() = effectiveViewStyle == LibraryViewStyle.VERTICAL_WHEEL && !batterySaverMode
 
     val effectivePerspective: Float
         get() = if (reducedMotion || batterySaverMode) 0.25f else coverFlowPerspective
@@ -109,8 +118,9 @@ data class LumaEffectsConfig(
 
     fun duration(baseMs: Int): Int {
         if (!animationsEnabled || batterySaverMode) return 1
-        if (reducedMotion) return (baseMs * 0.35f).toInt().coerceAtLeast(60)
-        return (baseMs * motionIntensity.speedMultiplier).toInt().coerceAtLeast(80)
+        val speedFactor = transitionSpeed.coerceIn(0.55f, 1.5f)
+        if (reducedMotion) return ((baseMs * 0.35f) / speedFactor).toInt().coerceAtLeast(50)
+        return ((baseMs * motionIntensity.speedMultiplier) / speedFactor).toInt().coerceAtLeast(60)
     }
 }
 
@@ -282,6 +292,8 @@ fun LumaPlayerTheme(
         glassBlurLevel = settings.glassBlurLevel,
         gestureSensitivity = settings.gestureSensitivity,
         coverFlowEnabled = settings.coverFlowEnabled,
+        libraryViewStyle = settings.libraryViewStyle,
+        transitionSpeed = settings.transitionSpeed,
         coverFlowPerspective = settings.coverFlowPerspective,
         cardScale = settings.cardScale,
         pinchZoomEnabled = settings.pinchZoomEnabled,

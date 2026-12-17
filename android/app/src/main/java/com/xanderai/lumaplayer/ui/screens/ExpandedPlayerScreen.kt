@@ -24,6 +24,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -188,6 +189,7 @@ fun ExpandedPlayerScreen(
     val dynSecondary by animateColorAsState(activeDynamic.secondary, tween(colorAnimDur), label = "dyn_secondary")
     val dynAccent by animateColorAsState(activeDynamic.accent, tween(colorAnimDur), label = "dyn_accent")
     val dynComplementary by animateColorAsState(activeDynamic.complementary, tween(colorAnimDur), label = "dyn_comp")
+    val dynContrast by animateColorAsState(activeDynamic.contrast, tween(colorAnimDur), label = "dyn_contrast")
     val dynTitleTint by animateColorAsState(
         targetValue = if (effects.effectiveDynamicColors && activeDynamic.hasArtwork) {
             lerp(palette.textPrimary, activeDynamic.accent, if (palette.isDark) 0.24f else 0.16f)
@@ -453,7 +455,7 @@ fun ExpandedPlayerScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .pointerInput(playbackState.currentMediaId, gestureThreshold) {
-                            awaitPointerEventScope {
+                            awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val touchSlop = viewConfiguration.touchSlop
                                 var accumX = 0f
@@ -811,7 +813,7 @@ fun ExpandedPlayerScreen(
                             Icon(
                                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Reproducir o pausar",
-                                tint = palette.textPrimary,
+                                tint = dynContrast,
                                 modifier = Modifier.size(36.dp)
                             )
                         }

@@ -13,6 +13,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "playlists")
@@ -74,6 +76,17 @@ data class TrackMetadataOverrideEntity(
     val customAlbum: String?,
     val customCoverPath: String?,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "custom_card_orders",
+    primaryKeys = ["collectionKey", "itemKey"],
+    indices = [Index("collectionKey")]
+)
+data class CustomOrderEntity(
+    val collectionKey: String,
+    val itemKey: String,
+    val position: Int
 )
 
 @Dao
@@ -193,6 +206,33 @@ interface LibraryConfigDao {
     suspend fun deleteOverride(trackId: Long)
 }
 
+@Dao
+interface CustomOrderDao {
+    @Query("SELECT * FROM custom_card_orders ORDER BY collectionKey, position ASC")
+    fun observeAllOrders(): Flow<List<CustomOrderEntity>>
+
+    @Query("DELETE FROM custom_card_orders WHERE collectionKey = :collectionKey")
+    suspend fun clearCollectionOrder(collectionKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrders(items: List<CustomOrderEntity>)
+
+    @Transaction
+    suspend fun replaceOrder(collectionKey: String, orderedItemKeys: List<String>) {
+        clearCollectionOrder(collectionKey)
+        if (orderedItemKeys.isNotEmpty()) {
+            val entities = orderedItemKeys.mapIndexed { index, itemKey ->
+                CustomOrderEntity(
+                    collectionKey = collectionKey,
+                    itemKey = itemKey,
+                    position = index
+                )
+            }
+            insertOrders(entities)
+        }
+    }
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -201,9 +241,10 @@ interface LibraryConfigDao {
         PlayHistoryEntity::class,
         QueueItemEntity::class,
         ExcludedPathEntity::class,
-        TrackMetadataOverrideEntity::class
+        TrackMetadataOverrideEntity::class,
+        CustomOrderEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -212,10 +253,29 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun queueDao(): QueueDao
     abstract fun libraryConfigDao(): LibraryConfigDao
+    abstract fun customOrderDao(): CustomOrderDao
 
     companion object {
         @Volatile
         private var INSTANCE: LumaDatabase? = null
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS custom_card_orders (
+                        collectionKey TEXT NOT NULL,
+                        itemKey TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        PRIMARY KEY(collectionKey, itemKey)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_custom_card_orders_collectionKey ON custom_card_orders(collectionKey)"
+                )
+            }
+        }
 
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -224,6 +284,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_player.db"
                 )
+                    .addMigrations(MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

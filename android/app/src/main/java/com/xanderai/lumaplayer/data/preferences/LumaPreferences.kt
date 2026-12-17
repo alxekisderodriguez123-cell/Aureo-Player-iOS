@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.xanderai.lumaplayer.data.model.AccentPreset
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
+import com.xanderai.lumaplayer.data.model.LibraryViewStyle
 import com.xanderai.lumaplayer.data.model.MotionIntensity
 import com.xanderai.lumaplayer.data.model.QueueBehavior
 import com.xanderai.lumaplayer.data.model.RepeatMode
@@ -45,6 +46,8 @@ data class AppSettings(
     val visualizerEnabled: Boolean = true,
     val gestureSensitivity: GestureSensitivity = GestureSensitivity.MEDIUM,
     val coverFlowEnabled: Boolean = true,
+    val libraryViewStyle: LibraryViewStyle = LibraryViewStyle.COVER_FLOW,
+    val transitionSpeed: Float = 1.0f,
     val coverFlowPerspective: Float = 0.78f,
     val cardScale: Float = 1.0f,
     val pinchZoomEnabled: Boolean = true,
@@ -104,6 +107,8 @@ class LumaPreferences(private val context: Context) {
         val GESTURE_SENSITIVITY = stringPreferencesKey("gesture_sensitivity")
 
         val COVER_FLOW_ENABLED = booleanPreferencesKey("cover_flow_enabled")
+        val LIBRARY_VIEW_STYLE = stringPreferencesKey("library_view_style")
+        val TRANSITION_SPEED = floatPreferencesKey("transition_speed")
         val COVER_FLOW_PERSPECTIVE = floatPreferencesKey("cover_flow_perspective")
         val CARD_SCALE = floatPreferencesKey("card_scale")
         val PINCH_ZOOM_ENABLED = booleanPreferencesKey("pinch_zoom_enabled")
@@ -171,6 +176,13 @@ class LumaPreferences(private val context: Context) {
                 GestureSensitivity.valueOf(prefs[Keys.GESTURE_SENSITIVITY] ?: GestureSensitivity.MEDIUM.name)
             }.getOrDefault(GestureSensitivity.MEDIUM),
             coverFlowEnabled = prefs[Keys.COVER_FLOW_ENABLED] ?: true,
+            libraryViewStyle = runCatching {
+                val raw = prefs[Keys.LIBRARY_VIEW_STYLE]
+                if (raw != null) LibraryViewStyle.valueOf(raw)
+                else if (prefs[Keys.COVER_FLOW_ENABLED] == false) LibraryViewStyle.TRADITIONAL
+                else LibraryViewStyle.COVER_FLOW
+            }.getOrDefault(LibraryViewStyle.COVER_FLOW),
+            transitionSpeed = (prefs[Keys.TRANSITION_SPEED] ?: 1.0f).coerceIn(0.55f, 1.5f),
             coverFlowPerspective = (prefs[Keys.COVER_FLOW_PERSPECTIVE] ?: 0.78f).coerceIn(0f, 1f),
             cardScale = (prefs[Keys.CARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.18f),
             pinchZoomEnabled = prefs[Keys.PINCH_ZOOM_ENABLED] ?: true,
@@ -304,7 +316,21 @@ class LumaPreferences(private val context: Context) {
     }
 
     suspend fun setCoverFlowEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.COVER_FLOW_ENABLED] = enabled }
+        context.dataStore.edit {
+            it[Keys.COVER_FLOW_ENABLED] = enabled
+            it[Keys.LIBRARY_VIEW_STYLE] = if (enabled) LibraryViewStyle.COVER_FLOW.name else LibraryViewStyle.TRADITIONAL.name
+        }
+    }
+
+    suspend fun setLibraryViewStyle(style: LibraryViewStyle) {
+        context.dataStore.edit {
+            it[Keys.LIBRARY_VIEW_STYLE] = style.name
+            it[Keys.COVER_FLOW_ENABLED] = style == LibraryViewStyle.COVER_FLOW
+        }
+    }
+
+    suspend fun setTransitionSpeed(speed: Float) {
+        context.dataStore.edit { it[Keys.TRANSITION_SPEED] = speed.coerceIn(0.55f, 1.5f) }
     }
 
     suspend fun setCoverFlowPerspective(value: Float) {
@@ -388,6 +414,8 @@ class LumaPreferences(private val context: Context) {
             it[Keys.VISUALIZER_ENABLED] = true
             it[Keys.GESTURE_SENSITIVITY] = GestureSensitivity.MEDIUM.name
             it[Keys.COVER_FLOW_ENABLED] = true
+            it[Keys.LIBRARY_VIEW_STYLE] = LibraryViewStyle.COVER_FLOW.name
+            it[Keys.TRANSITION_SPEED] = 1.0f
             it[Keys.COVER_FLOW_PERSPECTIVE] = 0.78f
             it[Keys.CARD_SCALE] = 1.0f
             it[Keys.PINCH_ZOOM_ENABLED] = true

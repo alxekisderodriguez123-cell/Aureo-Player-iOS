@@ -68,12 +68,37 @@ enum class AccentPreset(
     SILVER("silver", "Platino", 0xFFB8C7E0, 0xFFE6EEF9)
 }
 
+enum class LibraryViewStyle(val label: String, val subtitle: String) {
+    COVER_FLOW("Cover Flow 3D", "Carrusel horizontal destacado con perspectiva 3D"),
+    VERTICAL_WHEEL("Rueda Vertical 3D", "Tarjetas verticales con profundidad y enfoque central"),
+    TRADITIONAL("Tradicional", "Listas y cuadrículas clásicas sin efectos 3D")
+}
+
 enum class SortOrder(val label: String) {
     TITLE("Título"),
     ARTIST("Artista"),
     ALBUM("Álbum"),
     DURATION("Duración"),
-    DATE_ADDED("Fecha")
+    DATE_ADDED("Fecha"),
+    CUSTOM("Personalizado")
+}
+
+fun <T> applyCustomOrder(
+    items: List<T>,
+    orderedKeys: List<String>?,
+    keySelector: (T) -> String
+): List<T> {
+    if (orderedKeys.isNullOrEmpty() || items.size <= 1) return items
+    val rank = HashMap<String, Int>(orderedKeys.size * 2)
+    orderedKeys.forEachIndexed { idx, key -> rank[key] = idx }
+    return items.withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<T>>(
+                { rank[keySelector(it.value)] ?: Int.MAX_VALUE },
+                { it.index }
+            )
+        )
+        .map { it.value }
 }
 
 @Immutable

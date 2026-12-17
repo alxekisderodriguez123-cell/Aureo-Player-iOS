@@ -8,8 +8,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,12 +64,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
+import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
+import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import kotlinx.coroutines.delay
@@ -260,8 +266,13 @@ fun QueueScreen(
                 Text("La cola está vacía. Reproduce una canción o playlist.", color = palette.textSecondary)
             }
         } else {
+            val useVerticalWheel = effects.effectiveVerticalWheel && dragState.draggingKey == null
+            val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
+            val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(listState, useVerticalWheel)
+
             LazyColumn(
                 state = listState,
+                flingBehavior = if (useVerticalWheel) snapFling else ScrollableDefaults.flingBehavior(),
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -274,6 +285,7 @@ fun QueueScreen(
                     val isUpcoming = idx > playbackState.currentQueueIndex
                     val isDragging = dragState.isDragging(itemKey)
                     val isHighlighted = highlightedIndex == idx
+                    val isWheelCentered = useVerticalWheel && idx == wheelCenteredIndex
 
                     val dragScale by animateFloatAsState(
                         targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
@@ -293,8 +305,8 @@ fun QueueScreen(
 
                     LiquidGlassCard(
                         cornerRadius = 16.dp,
-                        strong = isCurrent || isDragging,
-                        tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                        strong = isCurrent || isDragging || isWheelCentered,
+                        tier = if (isDragging || isWheelCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
                         enableBackdropBlur = false,
                         onClick = {
                             if (dragState.draggingKey == null) {
@@ -305,11 +317,18 @@ fun QueueScreen(
                         },
                         modifier = Modifier
                             .then(if (isDragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
-                            .zIndex(if (isDragging) 18f else 0f)
+                            .zIndex(verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging))
+                            .verticalWheel3DEffect(
+                                listState = listState,
+                                itemIndex = idx,
+                                enabled = useVerticalWheel,
+                                isDragging = isDragging,
+                                itemSpacingDp = 8.dp
+                            )
                             .graphicsLayer {
-                                translationY = dragState.currentDisplacementFor(itemKey)
-                                scaleX = dragScale
-                                scaleY = dragScale
+                                translationY += dragState.currentDisplacementFor(itemKey)
+                                scaleX *= dragScale
+                                scaleY *= dragScale
                             }
                             .then(
                                 if (isCurrent || isDragging) {
@@ -325,7 +344,7 @@ fun QueueScreen(
                             .pointerInput(dragState, itemKey) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
-                                        dragState.startDrag(itemKey)
+                                        dragState.startDrag(itemKey, idx)
                                         haptics.impact()
                                     },
                                     onDragEnd = { dragState.endDrag() },
@@ -350,7 +369,7 @@ fun QueueScreen(
                                     .pointerInput(dragState, itemKey) {
                                         detectDragGestures(
                                             onDragStart = {
-                                                dragState.startDrag(itemKey)
+                                                dragState.startDrag(itemKey, idx)
                                                 haptics.tick()
                                             },
                                             onDragEnd = { dragState.endDrag() },
@@ -398,6 +417,13 @@ fun QueueScreen(
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isDragging) {
+                                DragPositionBadge(
+                                    positionOneBased = idx + 1,
+                                    accentColor = resolvedAccent,
+                                    modifier = Modifier.padding(end = 4.dp)
                                 )
                             }
                             if (isCurrent) {

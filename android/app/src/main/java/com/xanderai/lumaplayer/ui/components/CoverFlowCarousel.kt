@@ -7,16 +7,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -53,6 +56,7 @@ fun <T> CoverFlowCarousel(
     val density = LocalDensity.current
 
     val useCoverFlow = effects.effectiveCoverFlow
+    val motionScale = effects.motionIntensity.speedMultiplier.coerceIn(0.45f, 1.0f)
     val scaledWidth = remember(baseCardWidth, effects.cardScale) {
         baseCardWidth * effects.cardScale.coerceIn(0.82f, 1.25f)
     }
@@ -117,11 +121,11 @@ fun <T> CoverFlowCarousel(
                             val absDist = abs(clamped)
                             val perspective = effects.effectivePerspective.coerceIn(0.25f, 1.4f)
 
-                            val scale = (1.06f - (absDist * 0.20f).coerceAtMost(0.32f)).coerceIn(0.72f, 1.06f)
+                            val scale = (1.06f - (absDist * 0.20f * motionScale).coerceAtMost(0.32f)).coerceIn(0.72f, 1.06f)
                             scaleX = scale
                             scaleY = scale
-                            rotationY = (-clamped * 32f * perspective).coerceIn(-46f, 46f)
-                            translationX = (-clamped * itemInfo.size * 0.16f * perspective)
+                            rotationY = (-clamped * 32f * perspective * motionScale).coerceIn(-46f, 46f)
+                            translationX = (-clamped * itemInfo.size * 0.16f * perspective * motionScale)
                             alpha = (1f - (absDist * 0.22f)).coerceIn(0.46f, 1f)
                             cameraDistance = 14f * this.density
                         }
@@ -146,5 +150,75 @@ fun <T> CoverFlowCarousel(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun rememberVerticalWheelCenteredIndex(
+    listState: LazyListState,
+    enabled: Boolean
+): State<Int> {
+    return remember(listState, enabled) {
+        derivedStateOf {
+            if (!enabled) -1
+            else {
+                val layoutInfo = listState.layoutInfo
+                val visible = layoutInfo.visibleItemsInfo
+                if (visible.isEmpty()) 0
+                else {
+                    val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+                    visible.minByOrNull { abs((it.offset + it.size / 2f) - viewportCenter) }?.index ?: 0
+                }
+            }
+        }
+    }
+}
+
+fun verticalWheelZIndex(
+    itemIndex: Int,
+    centeredIndex: Int,
+    enabled: Boolean,
+    isDragging: Boolean = false
+): Float {
+    if (isDragging) return 24f
+    if (!enabled || centeredIndex < 0) return 0f
+    return if (itemIndex == centeredIndex) 12f
+    else (9f - abs(itemIndex - centeredIndex)).coerceAtLeast(0f)
+}
+
+fun Modifier.verticalWheel3DEffect(
+    listState: LazyListState,
+    itemIndex: Int,
+    enabled: Boolean,
+    isDragging: Boolean = false,
+    itemSpacingDp: Dp = 10.dp
+): Modifier = composed {
+    if (!enabled || isDragging) return@composed this
+    val effects = LocalLumaEffects.current
+    val density = LocalDensity.current
+    val spacingPx = remember(density, itemSpacingDp) {
+        with(density) { itemSpacingDp.toPx() }
+    }
+    val perspective = effects.effectivePerspective.coerceIn(0.25f, 1.4f)
+    val motionScale = effects.motionIntensity.speedMultiplier.coerceIn(0.45f, 1.0f)
+
+    this.graphicsLayer {
+        val layoutInfo = listState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+            ?: return@graphicsLayer
+        val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+        val itemCenter = itemInfo.offset + itemInfo.size / 2f
+        val step = (itemInfo.size + spacingPx).coerceAtLeast(1f)
+        val rawDist = (itemCenter - viewportCenter) / step
+        val clamped = rawDist.coerceIn(-2.4f, 2.4f)
+        val absDist = abs(clamped)
+
+        val scale = (1.03f - (absDist * 0.13f * motionScale).coerceAtMost(0.26f)).coerceIn(0.76f, 1.03f)
+        scaleX = scale
+        scaleY = scale
+        rotationX = (clamped * 22f * perspective * motionScale).coerceIn(-36f, 36f)
+        translationY = (-clamped * itemInfo.size * 0.07f * perspective * motionScale)
+        alpha = (1f - (absDist * 0.23f)).coerceIn(0.36f, 1f)
+        cameraDistance = 14f * this.density
     }
 }

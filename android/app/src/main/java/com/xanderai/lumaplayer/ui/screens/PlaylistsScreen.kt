@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -12,8 +13,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -59,6 +62,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,17 +83,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.Playlist
+import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
+import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
+import com.xanderai.lumaplayer.ui.components.PinchZoomOverlayBadge
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
+import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
+import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -102,6 +115,8 @@ fun PlaylistsScreen(
     activeAccentColor: Color? = null,
     playlistsZoomColumns: Int = 1,
     onChangePlaylistsZoom: (Int) -> Unit = {},
+    customOrders: Map<String, List<String>> = emptyMap(),
+    onSaveCustomOrder: (String, List<String>) -> Unit = { _, _ -> },
     onSelectPlaylist: (Long?) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onRenamePlaylist: (Long, String) -> Unit,
@@ -121,6 +136,7 @@ fun PlaylistsScreen(
     val pinchController = rememberPinchZoomController()
 
     val playlistsGridState = rememberLazyGridState()
+    val playlistsWheelState = rememberLazyListState()
     val tracksScrollState = rememberLazyListState()
     val resolvedAccent = activeAccentColor ?: palette.accentSecondary
     val columns = playlistsZoomColumns.coerceIn(1, 2)
@@ -129,6 +145,14 @@ fun PlaylistsScreen(
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     var addTrackTargetPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var exportTargetPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var zoomFeedbackLabel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(zoomFeedbackLabel, pinchController.isPinching) {
+        if (zoomFeedbackLabel != null && !pinchController.isPinching) {
+            delay(850L)
+            zoomFeedbackLabel = null
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -153,7 +177,11 @@ fun PlaylistsScreen(
         }
     }
 
-    val selectedPlaylist = playlists.find { it.id == selectedPlaylistId }
+    val orderedPlaylists = remember(playlists, customOrders["playlists"]) {
+        applyCustomOrder(playlists, customOrders["playlists"]) { it.id.toString() }
+    }
+    var draggablePlaylists by remember(orderedPlaylists) { mutableStateOf(orderedPlaylists) }
+    val selectedPlaylist = orderedPlaylists.find { it.id == selectedPlaylistId }
 
     if (selectedPlaylist != null) {
         var localTracks by remember(selectedPlaylist.id, selectedPlaylist.tracks) {
@@ -234,8 +262,13 @@ fun PlaylistsScreen(
                     )
                 }
             } else {
+                val useVerticalWheel = effects.effectiveVerticalWheel && dragState.draggingKey == null
+                val snapFling = rememberSnapFlingBehavior(lazyListState = tracksScrollState)
+                val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(tracksScrollState, useVerticalWheel)
+
                 LazyColumn(
                     state = tracksScrollState,
+                    flingBehavior = if (useVerticalWheel) snapFling else ScrollableDefaults.flingBehavior(),
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -247,6 +280,7 @@ fun PlaylistsScreen(
                         val itemKey = "pl_track_${track.id}"
                         val isDragging = dragState.isDragging(itemKey)
                         val isCurrent = track.id == currentPlayingId
+                        val isWheelCentered = useVerticalWheel && idx == wheelCenteredIndex
                         val dragScale by animateFloatAsState(
                             targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
                             animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -264,8 +298,8 @@ fun PlaylistsScreen(
 
                         LiquidGlassCard(
                             cornerRadius = 16.dp,
-                            strong = isCurrent || isDragging,
-                            tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            strong = isCurrent || isDragging || isWheelCentered,
+                            tier = if (isDragging || isWheelCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
                             enableBackdropBlur = false,
                             onClick = {
                                 if (dragState.draggingKey == null) {
@@ -275,11 +309,18 @@ fun PlaylistsScreen(
                             },
                             modifier = Modifier
                                 .then(if (isDragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
-                                .zIndex(if (isDragging) 18f else 0f)
+                                .zIndex(verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging))
+                                .verticalWheel3DEffect(
+                                    listState = tracksScrollState,
+                                    itemIndex = idx,
+                                    enabled = useVerticalWheel,
+                                    isDragging = isDragging,
+                                    itemSpacingDp = 8.dp
+                                )
                                 .graphicsLayer {
-                                    translationY = dragState.currentDisplacementFor(itemKey)
-                                    scaleX = dragScale
-                                    scaleY = dragScale
+                                    translationY += dragState.currentDisplacementFor(itemKey)
+                                    scaleX *= dragScale
+                                    scaleY *= dragScale
                                 }
                                 .then(
                                     if (isCurrent || isDragging) {
@@ -295,7 +336,7 @@ fun PlaylistsScreen(
                                 .pointerInput(dragState, itemKey) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            dragState.startDrag(itemKey)
+                                            dragState.startDrag(itemKey, idx)
                                             haptics.impact()
                                         },
                                         onDragEnd = { dragState.endDrag() },
@@ -320,7 +361,7 @@ fun PlaylistsScreen(
                                         .pointerInput(dragState, itemKey) {
                                             detectDragGestures(
                                                 onDragStart = {
-                                                    dragState.startDrag(itemKey)
+                                                    dragState.startDrag(itemKey, idx)
                                                     haptics.tick()
                                                 },
                                                 onDragEnd = { dragState.endDrag() },
@@ -363,6 +404,13 @@ fun PlaylistsScreen(
                                         color = if (isCurrent) resolvedAccent.copy(alpha = 0.8f) else palette.textSecondary,
                                         fontSize = 12.sp,
                                         maxLines = 1
+                                    )
+                                }
+                                if (isDragging) {
+                                    DragPositionBadge(
+                                        positionOneBased = idx + 1,
+                                        accentColor = resolvedAccent,
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
                                 }
                                 if (isCurrent) {
@@ -411,7 +459,7 @@ fun PlaylistsScreen(
             }
         }
     } else {
-        val featuredPlaylists = remember(playlists) { playlists.take(8) }
+        val featuredPlaylists = remember(draggablePlaylists) { draggablePlaylists.take(8) }
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
@@ -438,334 +486,493 @@ fun PlaylistsScreen(
                 }
             }
 
-            if (playlists.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    LiquidGlassCard(cornerRadius = 24.dp) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.QueueMusic,
-                                contentDescription = null,
-                                tint = palette.accentSecondary,
-                                modifier = Modifier.size(38.dp)
-                            )
-                            Text(
-                                text = "Aún no tienes playlists",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Crea una lista nueva con el botón + o importa un archivo .json / .m3u.",
-                                color = palette.textSecondary,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            } else {
-                LazyVerticalGrid(
-                    state = playlistsGridState,
-                    columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .lumaPinchToZoom(
-                            enabled = effects.pinchZoomEnabled,
-                            controller = pinchController,
-                            sensitivity = effects.gestureSensitivity,
-                            onZoomIn = {
-                                if (columns > 1) {
-                                    val anchor = playlistsGridState.firstVisibleItemIndex
-                                    haptics.tick()
-                                    onChangePlaylistsZoom(1)
-                                    scope.launch { playlistsGridState.scrollToItem(anchor) }
-                                }
-                            },
-                            onZoomOut = {
-                                if (columns < 2) {
-                                    val anchor = playlistsGridState.firstVisibleItemIndex
-                                    haptics.tick()
-                                    onChangePlaylistsZoom(2)
-                                    scope.launch { playlistsGridState.scrollToItem(anchor) }
-                                }
-                            }
-                        )
-                ) {
-                    if (featuredPlaylists.size > 1) {
-                        item(
-                            key = "playlists_coverflow_strip",
-                            span = { GridItemSpan(maxLineSpan) },
-                            contentType = "playlists_featured_strip"
-                        ) {
-                            Column(modifier = Modifier.padding(bottom = 4.dp)) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (draggablePlaylists.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LiquidGlassCard(cornerRadius = 24.dp) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QueueMusic,
+                                    contentDescription = null,
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(38.dp)
+                                )
                                 Text(
-                                    text = "Listas destacadas",
+                                    text = "Aún no tienes playlists",
+                                    color = palette.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Crea una lista nueva con el botón + o importa un archivo .json / .m3u.",
                                     color = palette.textSecondary,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(bottom = 2.dp)
+                                    textAlign = TextAlign.Center
                                 )
-                                CoverFlowCarousel(
-                                    items = featuredPlaylists,
-                                    key = { _, p -> "pl_cf_${p.id}" },
-                                    baseCardWidth = 152.dp,
-                                    onItemClick = { _, playlist ->
-                                        if (!pinchController.isClickSuppressed()) {
-                                            onSelectPlaylist(playlist.id)
-                                        }
-                                    },
-                                    contentType = "featured_playlist"
-                                ) { _, playlist, isCentered, cardWidth, onCardClick ->
-                                    val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
-                                    LiquidGlassCard(
-                                        cornerRadius = 20.dp,
-                                        strong = isCentered || hasPlaying,
-                                        tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
-                                        enableBackdropBlur = false,
-                                        onClick = onCardClick,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (hasPlaying) {
-                                                    Modifier.border(
-                                                        BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
-                                                        RoundedCornerShape(20.dp)
-                                                    )
-                                                } else Modifier
+                            }
+                        }
+                    }
+                } else if (effects.effectiveVerticalWheel) {
+                    val plWheelDragState = rememberLazyListDragReorderState(
+                        listState = playlistsWheelState,
+                        itemKeyPrefix = "pl_wheel_",
+                        dataCount = { draggablePlaylists.size },
+                        onMove = { from, to ->
+                            if (from in draggablePlaylists.indices && to in draggablePlaylists.indices && from != to) {
+                                val mutable = draggablePlaylists.toMutableList()
+                                val moved = mutable.removeAt(from)
+                                mutable.add(to, moved)
+                                draggablePlaylists = mutable
+                                haptics.tick()
+                            }
+                        },
+                        onDragStopped = {
+                            onSaveCustomOrder("playlists", draggablePlaylists.map { it.id.toString() })
+                        }
+                    )
+                    val wheelActive = plWheelDragState.draggingKey == null
+                    val wheelCentered by rememberVerticalWheelCenteredIndex(playlistsWheelState, wheelActive)
+                    val snapFling = rememberSnapFlingBehavior(lazyListState = playlistsWheelState)
+
+                    LazyColumn(
+                        state = playlistsWheelState,
+                        flingBehavior = snapFling,
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                            .lumaPinchToZoom(
+                                enabled = effects.pinchZoomEnabled,
+                                controller = pinchController,
+                                sensitivity = effects.gestureSensitivity,
+                                onZoomIn = {
+                                    if (columns > 1) {
+                                        onChangePlaylistsZoom(1)
+                                        haptics.tick()
+                                        zoomFeedbackLabel = "Vista amplia"
+                                    }
+                                },
+                                onZoomOut = {
+                                    if (columns < 2) {
+                                        onChangePlaylistsZoom(2)
+                                        haptics.tick()
+                                        zoomFeedbackLabel = "Vista compacta"
+                                    }
+                                }
+                            )
+                    ) {
+                        itemsIndexed(
+                            items = draggablePlaylists,
+                            key = { _, p -> "pl_wheel_${p.id}" },
+                            contentType = { _, _ -> "playlist_wheel_card" }
+                        ) { idx, playlist ->
+                            val itemKey = "pl_wheel_${playlist.id}"
+                            var menuOpen by remember { mutableStateOf(false) }
+                            val isDragging = plWheelDragState.isDragging(itemKey)
+                            val isWheelCentered = wheelActive && idx == wheelCentered
+                            val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
+                            val dragScale by animateFloatAsState(
+                                targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "pl_wheel_drag"
+                            )
+                            val thumbSize by animateDpAsState(
+                                targetValue = if (columns == 1) 58.dp else 48.dp,
+                                animationSpec = tween(effects.duration(220)),
+                                label = "pl_wheel_thumb"
+                            )
+
+                            LiquidGlassCard(
+                                cornerRadius = 18.dp,
+                                strong = hasPlaying || isWheelCentered || isDragging,
+                                tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                enableBackdropBlur = false,
+                                onClick = {
+                                    if (!pinchController.isClickSuppressed() && plWheelDragState.draggingKey == null) {
+                                        haptics.tick()
+                                        onSelectPlaylist(playlist.id)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isDragging) Modifier
+                                        else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                    )
+                                    .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
+                                    .verticalWheel3DEffect(
+                                        listState = playlistsWheelState,
+                                        itemIndex = idx,
+                                        enabled = wheelActive,
+                                        isDragging = isDragging,
+                                        itemSpacingDp = 10.dp
+                                    )
+                                    .graphicsLayer {
+                                        translationY += plWheelDragState.currentDisplacementFor(itemKey)
+                                        scaleX *= dragScale
+                                        scaleY *= dragScale
+                                    }
+                                    .then(
+                                        if (hasPlaying || isDragging) {
+                                            Modifier.border(
+                                                BorderStroke(
+                                                    if (isDragging) 1.6.dp else 1.4.dp,
+                                                    resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)
+                                                ),
+                                                RoundedCornerShape(18.dp)
                                             )
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(cardWidth - 20.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(palette.accentPrimary.copy(alpha = 0.22f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (playlist.tracks.isNotEmpty()) {
-                                                    ArtworkThumbnail(
-                                                        artUri = playlist.tracks.first().albumArtUri,
-                                                        title = playlist.name,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        cornerRadius = 14.dp,
-                                                        targetSizeDp = 150.dp
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(34.dp))
-                                                }
+                                        } else Modifier
+                                    )
+                                    .pointerInput(plWheelDragState, itemKey) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                plWheelDragState.startDrag(itemKey, idx)
+                                                haptics.impact()
+                                            },
+                                            onDragEnd = { plWheelDragState.endDrag() },
+                                            onDragCancel = { plWheelDragState.endDrag() },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                plWheelDragState.onDragBy(dragAmount.y)
                                             }
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text(
-                                                text = playlist.name,
-                                                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${playlist.tracks.size} canciones",
-                                                color = palette.textSecondary,
-                                                fontSize = 11.sp
-                                            )
+                                        )
+                                    }
+                            ) {
+                                PlaylistListRowContent(
+                                    playlist = playlist,
+                                    thumbSize = thumbSize,
+                                    hasPlaying = hasPlaying,
+                                    isPlayingNow = isPlayingNow,
+                                    resolvedAccent = resolvedAccent,
+                                    dragPosition = if (isDragging) idx + 1 else null,
+                                    menuOpen = menuOpen,
+                                    onToggleMenu = { menuOpen = it },
+                                    onPlay = { onPlayPlaylist(playlist, 0) },
+                                    onRename = { renameTarget = playlist },
+                                    onExport = {
+                                        exportTargetPlaylist = playlist
+                                        exportLauncher.launch("${playlist.name}.json")
+                                    },
+                                    onDelete = { onDeletePlaylist(playlist.id) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val showFeaturedStrip = featuredPlaylists.size > 1 && effects.effectiveCoverFlow
+                    val headerCount = if (showFeaturedStrip) 1 else 0
+                    val gridDragState = rememberLazyGridDragReorderState(
+                        gridState = playlistsGridState,
+                        itemKeyPrefix = "pl_grid_",
+                        headerCount = { headerCount },
+                        dataCount = { draggablePlaylists.size },
+                        onMove = { from, to ->
+                            if (from in draggablePlaylists.indices && to in draggablePlaylists.indices && from != to) {
+                                val mutable = draggablePlaylists.toMutableList()
+                                val moved = mutable.removeAt(from)
+                                mutable.add(to, moved)
+                                draggablePlaylists = mutable
+                                haptics.tick()
+                            }
+                        },
+                        onDragStopped = {
+                            onSaveCustomOrder("playlists", draggablePlaylists.map { it.id.toString() })
+                        }
+                    )
+
+                    LazyVerticalGrid(
+                        state = playlistsGridState,
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                            .lumaPinchToZoom(
+                                enabled = effects.pinchZoomEnabled,
+                                controller = pinchController,
+                                sensitivity = effects.gestureSensitivity,
+                                onZoomIn = {
+                                    if (columns > 1) {
+                                        val anchor = playlistsGridState.firstVisibleItemIndex
+                                        haptics.tick()
+                                        onChangePlaylistsZoom(1)
+                                        zoomFeedbackLabel = "1 columna"
+                                        scope.launch { playlistsGridState.scrollToItem(anchor) }
+                                    }
+                                },
+                                onZoomOut = {
+                                    if (columns < 2) {
+                                        val anchor = playlistsGridState.firstVisibleItemIndex
+                                        haptics.tick()
+                                        onChangePlaylistsZoom(2)
+                                        zoomFeedbackLabel = "2 columnas"
+                                        scope.launch { playlistsGridState.scrollToItem(anchor) }
+                                    }
+                                }
+                            )
+                    ) {
+                        if (showFeaturedStrip) {
+                            item(
+                                key = "playlists_coverflow_strip",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "playlists_featured_strip"
+                            ) {
+                                Column(modifier = Modifier.padding(bottom = 4.dp)) {
+                                    Text(
+                                        text = "Listas destacadas",
+                                        color = palette.textSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(bottom = 2.dp)
+                                    )
+                                    CoverFlowCarousel(
+                                        items = featuredPlaylists,
+                                        key = { _, p -> "pl_cf_${p.id}" },
+                                        baseCardWidth = 152.dp,
+                                        onItemClick = { _, playlist ->
+                                            if (!pinchController.isClickSuppressed()) {
+                                                onSelectPlaylist(playlist.id)
+                                            }
+                                        },
+                                        contentType = "featured_playlist"
+                                    ) { _, playlist, isCentered, cardWidth, onCardClick ->
+                                        val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
+                                        LiquidGlassCard(
+                                            cornerRadius = 20.dp,
+                                            strong = isCentered || hasPlaying,
+                                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                            enableBackdropBlur = false,
+                                            onClick = onCardClick,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (hasPlaying) {
+                                                        Modifier.border(
+                                                            BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
+                                                            RoundedCornerShape(20.dp)
+                                                        )
+                                                    } else Modifier
+                                                )
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(cardWidth - 20.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(palette.accentPrimary.copy(alpha = 0.22f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (playlist.tracks.isNotEmpty()) {
+                                                        ArtworkThumbnail(
+                                                            artUri = playlist.tracks.first().albumArtUri,
+                                                            title = playlist.name,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                            cornerRadius = 14.dp,
+                                                            targetSizeDp = 150.dp
+                                                        )
+                                                    } else {
+                                                        Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(34.dp))
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                Text(
+                                                    text = playlist.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${playlist.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    items(
-                        items = playlists,
-                        key = { it.id },
-                        contentType = { "playlist_card" }
-                    ) { playlist ->
-                        var menuOpen by remember { mutableStateOf(false) }
-                        val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
-                        LiquidGlassCard(
-                            cornerRadius = 18.dp,
-                            strong = hasPlaying,
-                            tier = LumaGlassTier.ROW,
-                            enableBackdropBlur = false,
-                            onClick = {
-                                if (!pinchController.isClickSuppressed()) {
-                                    haptics.tick()
-                                    onSelectPlaylist(playlist.id)
-                                }
-                            },
-                            modifier = if (hasPlaying) {
-                                Modifier.border(
-                                    BorderStroke(1.4.dp, resolvedAccent.copy(alpha = 0.75f)),
-                                    RoundedCornerShape(18.dp)
-                                )
-                            } else Modifier
-                        ) {
-                            if (columns == 2) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(palette.accentPrimary.copy(alpha = 0.25f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (playlist.tracks.isNotEmpty()) {
-                                            ArtworkThumbnail(
-                                                artUri = playlist.tracks.first().albumArtUri,
-                                                title = playlist.name,
-                                                modifier = Modifier.fillMaxSize(),
-                                                cornerRadius = 14.dp,
-                                                targetSizeDp = 140.dp
-                                            )
-                                        } else {
-                                            Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent)
-                                        }
-                                        if (hasPlaying) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(6.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(Color.Black.copy(alpha = 0.65f))
-                                                    .padding(horizontal = 5.dp, vertical = 3.dp)
-                                            ) {
-                                                MiniEqualizerIndicator(isPlaying = isPlayingNow, accentColor = resolvedAccent)
-                                            }
-                                        }
+                        gridItemsIndexed(
+                            items = draggablePlaylists,
+                            key = { _, it -> "pl_grid_${it.id}" },
+                            contentType = { _, _ -> "playlist_card" }
+                        ) { idx, playlist ->
+                            val itemKey = "pl_grid_${playlist.id}"
+                            var menuOpen by remember { mutableStateOf(false) }
+                            val isDragging = gridDragState.isDragging(itemKey)
+                            val hasPlaying = playlist.tracks.any { it.id == currentPlayingId }
+                            val dragScale by animateFloatAsState(
+                                targetValue = if (isDragging && effects.effectiveAnimations) 1.045f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "pl_grid_drag"
+                            )
+
+                            LiquidGlassCard(
+                                cornerRadius = 18.dp,
+                                strong = hasPlaying || isDragging,
+                                tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                enableBackdropBlur = false,
+                                onClick = {
+                                    if (!pinchController.isClickSuppressed() && gridDragState.draggingKey == null) {
+                                        haptics.tick()
+                                        onSelectPlaylist(playlist.id)
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = playlist.name,
-                                                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                },
+                                modifier = Modifier
+                                    .then(
+                                        if (isDragging) Modifier
+                                        else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                    )
+                                    .zIndex(if (isDragging) 18f else 0f)
+                                    .graphicsLayer {
+                                        translationX = gridDragState.currentDisplacementXFor(itemKey)
+                                        translationY = gridDragState.currentDisplacementYFor(itemKey)
+                                        scaleX = dragScale
+                                        scaleY = dragScale
+                                    }
+                                    .then(
+                                        if (hasPlaying || isDragging) {
+                                            Modifier.border(
+                                                BorderStroke(
+                                                    if (isDragging) 1.6.dp else 1.4.dp,
+                                                    resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)
+                                                ),
+                                                RoundedCornerShape(18.dp)
                                             )
-                                            Text(
-                                                text = "${playlist.tracks.size} canciones",
-                                                color = palette.textSecondary,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onPlayPlaylist(playlist, 0) },
-                                            modifier = Modifier.size(32.dp)
+                                        } else Modifier
+                                    )
+                                    .pointerInput(gridDragState, itemKey) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                gridDragState.startDrag(itemKey, idx)
+                                                haptics.impact()
+                                            },
+                                            onDragEnd = { gridDragState.endDrag() },
+                                            onDragCancel = { gridDragState.endDrag() },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                gridDragState.onDragBy(dragAmount.x, dragAmount.y)
+                                            }
+                                        )
+                                    }
+                            ) {
+                                if (columns == 2) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(palette.accentPrimary.copy(alpha = 0.25f)),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir", tint = resolvedAccent, modifier = Modifier.size(20.dp))
-                                        }
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(palette.accentPrimary.copy(alpha = 0.25f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (playlist.tracks.isNotEmpty()) {
-                                            ArtworkThumbnail(
-                                                artUri = playlist.tracks.first().albumArtUri,
-                                                title = playlist.name,
-                                                modifier = Modifier.fillMaxSize(),
-                                                cornerRadius = 14.dp,
-                                                targetSizeDp = 52.dp
-                                            )
-                                        } else {
-                                            Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent)
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = playlist.name,
-                                            color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${playlist.tracks.size} canciones",
-                                            color = palette.textSecondary,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    if (hasPlaying) {
-                                        MiniEqualizerIndicator(
-                                            isPlaying = isPlayingNow,
-                                            accentColor = resolvedAccent,
-                                            modifier = Modifier.padding(end = 6.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = { onPlayPlaylist(playlist, 0) }) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir", tint = resolvedAccent)
-                                    }
-                                    Box {
-                                        IconButton(onClick = { menuOpen = true }) {
-                                            Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = palette.textSecondary)
-                                        }
-                                        if (menuOpen) {
-                                            DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
-                                                DropdownMenuItem(
-                                                    leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                                    text = { Text("Renombrar") },
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        renameTarget = playlist
-                                                    }
+                                            if (playlist.tracks.isNotEmpty()) {
+                                                ArtworkThumbnail(
+                                                    artUri = playlist.tracks.first().albumArtUri,
+                                                    title = playlist.name,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    cornerRadius = 14.dp,
+                                                    targetSizeDp = 140.dp
                                                 )
-                                                DropdownMenuItem(
-                                                    leadingIcon = { Icon(Icons.Rounded.Download, null) },
-                                                    text = { Text("Exportar (.json)") },
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        exportTargetPlaylist = playlist
-                                                        exportLauncher.launch("${playlist.name}.json")
-                                                    }
+                                            } else {
+                                                Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent)
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
                                                 )
-                                                DropdownMenuItem(
-                                                    leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                                                    text = { Text("Eliminar") },
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        onDeletePlaylist(playlist.id)
-                                                    }
+                                            }
+                                            if (hasPlaying) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(6.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color.Black.copy(alpha = 0.65f))
+                                                        .padding(horizontal = 5.dp, vertical = 3.dp)
+                                                ) {
+                                                    MiniEqualizerIndicator(isPlaying = isPlayingNow, accentColor = resolvedAccent)
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = playlist.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
+                                                Text(
+                                                    text = "${playlist.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onPlayPlaylist(playlist, 0) },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir", tint = resolvedAccent, modifier = Modifier.size(20.dp))
                                             }
                                         }
                                     }
+                                } else {
+                                    PlaylistListRowContent(
+                                        playlist = playlist,
+                                        thumbSize = 52.dp,
+                                        hasPlaying = hasPlaying,
+                                        isPlayingNow = isPlayingNow,
+                                        resolvedAccent = resolvedAccent,
+                                        dragPosition = if (isDragging) idx + 1 else null,
+                                        menuOpen = menuOpen,
+                                        onToggleMenu = { menuOpen = it },
+                                        onPlay = { onPlayPlaylist(playlist, 0) },
+                                        onRename = { renameTarget = playlist },
+                                        onExport = {
+                                            exportTargetPlaylist = playlist
+                                            exportLauncher.launch("${playlist.name}.json")
+                                        },
+                                        onDelete = { onDeletePlaylist(playlist.id) }
+                                    )
                                 }
                             }
                         }
                     }
                 }
+
+                PinchZoomOverlayBadge(
+                    label = zoomFeedbackLabel,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                )
             }
         }
     }
@@ -833,6 +1040,116 @@ fun PlaylistsScreen(
                 TextButton(onClick = { addTrackTargetPlaylist = null }) { Text("Listo") }
             }
         )
+    }
+}
+
+@Composable
+private fun PlaylistListRowContent(
+    playlist: Playlist,
+    thumbSize: androidx.compose.ui.unit.Dp,
+    hasPlaying: Boolean,
+    isPlayingNow: Boolean,
+    resolvedAccent: Color,
+    dragPosition: Int?,
+    menuOpen: Boolean,
+    onToggleMenu: (Boolean) -> Unit,
+    onPlay: () -> Unit,
+    onRename: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(thumbSize)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.accentPrimary.copy(alpha = 0.25f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (playlist.tracks.isNotEmpty()) {
+                ArtworkThumbnail(
+                    artUri = playlist.tracks.first().albumArtUri,
+                    title = playlist.name,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 14.dp,
+                    targetSizeDp = thumbSize
+                )
+            } else {
+                Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = resolvedAccent)
+            }
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = playlist.name,
+                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${playlist.tracks.size} canciones",
+                color = palette.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+        if (dragPosition != null) {
+            DragPositionBadge(
+                positionOneBased = dragPosition,
+                accentColor = resolvedAccent,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+        }
+        if (hasPlaying) {
+            MiniEqualizerIndicator(
+                isPlaying = isPlayingNow,
+                accentColor = resolvedAccent,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+        }
+        IconButton(onClick = onPlay) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = "Reproducir", tint = resolvedAccent)
+        }
+        Box {
+            IconButton(onClick = { onToggleMenu(true) }) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = palette.textSecondary)
+            }
+            if (menuOpen) {
+                DropdownMenu(expanded = true, onDismissRequest = { onToggleMenu(false) }) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                        text = { Text("Renombrar") },
+                        onClick = {
+                            onToggleMenu(false)
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                        text = { Text("Exportar (.json)") },
+                        onClick = {
+                            onToggleMenu(false)
+                            onExport()
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                        text = { Text("Eliminar") },
+                        onClick = {
+                            onToggleMenu(false)
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        }
     }
 }
 

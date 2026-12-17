@@ -1,6 +1,15 @@
 package com.xanderai.lumaplayer.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +22,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +46,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -51,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -58,16 +75,26 @@ import coil.request.videoFrameMillis
 import coil.size.Scale
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.VideoItem
+import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
+import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
+import com.xanderai.lumaplayer.ui.components.PinchZoomOverlayBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
+import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
+import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
+import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -77,6 +104,8 @@ fun VideoLibraryScreen(
     permissionState: MediaPermissionState,
     videosZoomColumns: Int = 2,
     onChangeVideosZoom: (Int) -> Unit = {},
+    customOrders: Map<String, List<String>> = emptyMap(),
+    onSaveCustomOrder: (String, List<String>) -> Unit = { _, _ -> },
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRefresh: () -> Unit,
@@ -86,6 +115,7 @@ fun VideoLibraryScreen(
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
     val gridState = rememberLazyGridState()
+    val wheelState = rememberLazyListState()
     val pinchController = rememberPinchZoomController()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -93,16 +123,27 @@ fun VideoLibraryScreen(
     val thumbHeightPx = remember(thumbWidthPx) { (thumbWidthPx * 10) / 16 }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var zoomFeedbackLabel by remember { mutableStateOf<String?>(null) }
     val columns = videosZoomColumns.coerceIn(1, 3)
 
-    val filtered = remember(videos, searchQuery) {
-        videos.filter {
+    LaunchedEffect(zoomFeedbackLabel, pinchController.isPinching) {
+        if (zoomFeedbackLabel != null && !pinchController.isPinching) {
+            delay(850L)
+            zoomFeedbackLabel = null
+        }
+    }
+
+    val savedVideosOrder = customOrders["videos"]
+    val filtered = remember(videos, searchQuery, savedVideosOrder) {
+        val base = videos.filter {
             searchQuery.isBlank() ||
                 it.title.contains(searchQuery, ignoreCase = true) ||
                 it.folderName.contains(searchQuery, ignoreCase = true)
         }
+        applyCustomOrder(base, savedVideosOrder) { it.id.toString() }
     }
-    val featuredVideos = remember(filtered) { filtered.take(8) }
+    var draggableVideos by remember(filtered) { mutableStateOf(filtered) }
+    val featuredVideos = remember(draggableVideos) { draggableVideos.take(8) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -110,22 +151,25 @@ fun VideoLibraryScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Vídeos",
                     color = palette.textPrimary,
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${videos.size} vídeos locales · ${columns} col.",
+                    text = "${videos.size} vídeos locales · $columns col.",
                     color = palette.textMuted,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    maxLines = 1
                 )
             }
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
                     haptics.tick()
                     onRefresh()
@@ -151,6 +195,16 @@ fun VideoLibraryScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Buscar vídeos locales...") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted)
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Limpiar búsqueda", tint = palette.textSecondary)
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -177,133 +231,356 @@ fun VideoLibraryScreen(
             return@Column
         }
 
-        if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(28.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                LiquidGlassCard(cornerRadius = 24.dp) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Movie,
-                            contentDescription = null,
-                            tint = palette.accentSecondary,
-                            modifier = Modifier.size(38.dp)
-                        )
-                        Text(
-                            text = if (isScanning) "Buscando vídeos locales…" else "No hay vídeos disponibles",
-                            color = palette.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = "Cuando guardes archivos de vídeo en el dispositivo aparecerán aquí automáticamente.",
-                            color = palette.textSecondary,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        TextButton(onClick = onRefresh) {
-                            Text("Actualizar escaneo", color = palette.accentSecondary)
-                        }
-                    }
-                }
-            }
-        } else {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(columns),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (columns == 3) 8.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (columns == 3) 8.dp else 12.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .lumaPinchToZoom(
-                        enabled = effects.pinchZoomEnabled,
-                        controller = pinchController,
-                        sensitivity = effects.gestureSensitivity,
-                        onZoomIn = {
-                            if (columns > 1) {
-                                val anchor = gridState.firstVisibleItemIndex
-                                haptics.tick()
-                                onChangeVideosZoom(columns - 1)
-                                scope.launch { gridState.scrollToItem(anchor) }
-                            }
-                        },
-                        onZoomOut = {
-                            if (columns < 3) {
-                                val anchor = gridState.firstVisibleItemIndex
-                                haptics.tick()
-                                onChangeVideosZoom(columns + 1)
-                                scope.launch { gridState.scrollToItem(anchor) }
-                            }
-                        }
-                    )
-            ) {
-                if (!searchOpen && featuredVideos.size > 1) {
-                    item(
-                        key = "videos_coverflow_featured",
-                        span = { GridItemSpan(maxLineSpan) },
-                        contentType = "video_featured_strip"
-                    ) {
-                        Column(modifier = Modifier.padding(bottom = 6.dp)) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (draggableVideos.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LiquidGlassCard(cornerRadius = 24.dp) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Movie,
+                                contentDescription = null,
+                                tint = palette.accentSecondary,
+                                modifier = Modifier.size(38.dp)
+                            )
                             Text(
-                                text = "Destacados",
+                                text = if (isScanning) "Buscando vídeos locales…" else "No hay vídeos disponibles",
+                                color = palette.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Cuando guardes archivos de vídeo en el dispositivo aparecerán aquí automáticamente.",
                                 color = palette.textSecondary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 4.dp)
+                                textAlign = TextAlign.Center
                             )
-                            CoverFlowCarousel(
-                                items = featuredVideos,
-                                key = { _, v -> "vid_cf_${v.id}" },
-                                baseCardWidth = 204.dp,
-                                onItemClick = { _, video ->
-                                    if (!pinchController.isClickSuppressed()) {
-                                        onPlayVideo(video)
-                                    }
-                                },
-                                contentType = "featured_video"
-                            ) { _, video, isCentered, _, onCardClick ->
-                                VideoGridCard(
-                                    video = video,
-                                    thumbWidthPx = thumbWidthPx,
-                                    thumbHeightPx = thumbHeightPx,
-                                    strong = isCentered,
-                                    tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
-                                    onPlayVideo = onCardClick
-                                )
+                            TextButton(onClick = onRefresh) {
+                                Text("Actualizar escaneo", color = palette.accentSecondary)
                             }
                         }
                     }
                 }
+            } else if (effects.effectiveVerticalWheel) {
+                val wheelDragState = rememberLazyListDragReorderState(
+                    listState = wheelState,
+                    itemKeyPrefix = "vid_wheel_",
+                    dataCount = { draggableVideos.size },
+                    onMove = { from, to ->
+                        if (from in draggableVideos.indices && to in draggableVideos.indices && from != to) {
+                            val mutable = draggableVideos.toMutableList()
+                            val moved = mutable.removeAt(from)
+                            mutable.add(to, moved)
+                            draggableVideos = mutable
+                            haptics.tick()
+                        }
+                    },
+                    onDragStopped = {
+                        val movedIds = draggableVideos.map { it.id.toString() }
+                        val movedSet = movedIds.toHashSet()
+                        val tailIds = videos.map { it.id.toString() }.filter { it !in movedSet }
+                        onSaveCustomOrder("videos", movedIds + tailIds)
+                    }
+                )
+                val wheelActive = wheelDragState.draggingKey == null
+                val wheelCentered by rememberVerticalWheelCenteredIndex(wheelState, wheelActive)
+                val snapFling = rememberSnapFlingBehavior(lazyListState = wheelState)
 
-                items(
-                    items = filtered,
-                    key = { it.id },
-                    contentType = { "video_card" }
-                ) { video ->
-                    VideoGridCard(
-                        video = video,
-                        thumbWidthPx = thumbWidthPx,
-                        thumbHeightPx = thumbHeightPx,
-                        strong = false,
-                        tier = LumaGlassTier.ROW,
-                        onPlayVideo = {
-                            if (!pinchController.isClickSuppressed()) {
-                                haptics.tick()
-                                onPlayVideo(video)
+                LazyColumn(
+                    state = wheelState,
+                    flingBehavior = snapFling,
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                        .lumaPinchToZoom(
+                            enabled = effects.pinchZoomEnabled,
+                            controller = pinchController,
+                            sensitivity = effects.gestureSensitivity,
+                            onZoomIn = {
+                                if (columns > 1) {
+                                    val next = columns - 1
+                                    haptics.tick()
+                                    onChangeVideosZoom(next)
+                                    zoomFeedbackLabel = "Tarjetas más grandes"
+                                }
+                            },
+                            onZoomOut = {
+                                if (columns < 3) {
+                                    val next = columns + 1
+                                    haptics.tick()
+                                    onChangeVideosZoom(next)
+                                    zoomFeedbackLabel = "Tarjetas compactas"
+                                }
+                            }
+                        )
+                ) {
+                    itemsIndexed(
+                        items = draggableVideos,
+                        key = { _, v -> "vid_wheel_${v.id}" },
+                        contentType = { _, _ -> "video_wheel_card" }
+                    ) { idx, video ->
+                        val itemKey = "vid_wheel_${video.id}"
+                        val isDragging = wheelDragState.isDragging(itemKey)
+                        val isWheelCentered = wheelActive && idx == wheelCentered
+                        val dragScale by animateFloatAsState(
+                            targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "vid_wheel_drag"
+                        )
+                        val rowHeight by animateDpAsState(
+                            targetValue = when (columns) {
+                                1 -> 180.dp
+                                3 -> 96.dp
+                                else -> 132.dp
+                            },
+                            animationSpec = tween(effects.duration(220)),
+                            label = "vid_wheel_thumb_h"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isDragging) Modifier
+                                    else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                )
+                                .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
+                                .verticalWheel3DEffect(
+                                    listState = wheelState,
+                                    itemIndex = idx,
+                                    enabled = wheelActive,
+                                    isDragging = isDragging,
+                                    itemSpacingDp = 12.dp
+                                )
+                                .graphicsLayer {
+                                    translationY += wheelDragState.currentDisplacementFor(itemKey)
+                                    scaleX *= dragScale
+                                    scaleY *= dragScale
+                                }
+                                .then(
+                                    if (isDragging) {
+                                        Modifier.border(
+                                            BorderStroke(1.6.dp, palette.accentSecondary.copy(alpha = 0.9f)),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                    } else Modifier
+                                )
+                                .pointerInput(wheelDragState, itemKey) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            wheelDragState.startDrag(itemKey, idx)
+                                            haptics.impact()
+                                        },
+                                        onDragEnd = { wheelDragState.endDrag() },
+                                        onDragCancel = { wheelDragState.endDrag() },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            wheelDragState.onDragBy(dragAmount.y)
+                                        }
+                                    )
+                                }
+                        ) {
+                            VideoGridCard(
+                                video = video,
+                                thumbWidthPx = thumbWidthPx,
+                                thumbHeightPx = thumbHeightPx,
+                                strong = isWheelCentered || isDragging,
+                                tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                customThumbHeight = rowHeight,
+                                dragBadgePosition = if (isDragging) idx + 1 else null,
+                                onPlayVideo = {
+                                    if (!pinchController.isClickSuppressed() && wheelDragState.draggingKey == null) {
+                                        haptics.tick()
+                                        onPlayVideo(video)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                val showFeaturedStrip = !searchOpen && featuredVideos.size > 1 && effects.effectiveCoverFlow
+                val headerCount = if (showFeaturedStrip) 1 else 0
+                val gridDragState = rememberLazyGridDragReorderState(
+                    gridState = gridState,
+                    itemKeyPrefix = "vid_grid_",
+                    headerCount = { headerCount },
+                    dataCount = { draggableVideos.size },
+                    onMove = { from, to ->
+                        if (from in draggableVideos.indices && to in draggableVideos.indices && from != to) {
+                            val mutable = draggableVideos.toMutableList()
+                            val moved = mutable.removeAt(from)
+                            mutable.add(to, moved)
+                            draggableVideos = mutable
+                            haptics.tick()
+                        }
+                    },
+                    onDragStopped = {
+                        val movedIds = draggableVideos.map { it.id.toString() }
+                        val movedSet = movedIds.toHashSet()
+                        val tailIds = videos.map { it.id.toString() }.filter { it !in movedSet }
+                        onSaveCustomOrder("videos", movedIds + tailIds)
+                    }
+                )
+
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (columns == 3) 8.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (columns == 3) 8.dp else 12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                        .lumaPinchToZoom(
+                            enabled = effects.pinchZoomEnabled,
+                            controller = pinchController,
+                            sensitivity = effects.gestureSensitivity,
+                            onZoomIn = {
+                                if (columns > 1) {
+                                    val next = columns - 1
+                                    val anchor = gridState.firstVisibleItemIndex
+                                    haptics.tick()
+                                    onChangeVideosZoom(next)
+                                    zoomFeedbackLabel = "$next ${if (next == 1) "columna" else "columnas"}"
+                                    scope.launch { gridState.scrollToItem(anchor) }
+                                }
+                            },
+                            onZoomOut = {
+                                if (columns < 3) {
+                                    val next = columns + 1
+                                    val anchor = gridState.firstVisibleItemIndex
+                                    haptics.tick()
+                                    onChangeVideosZoom(next)
+                                    zoomFeedbackLabel = "$next columnas"
+                                    scope.launch { gridState.scrollToItem(anchor) }
+                                }
+                            }
+                        )
+                ) {
+                    if (showFeaturedStrip) {
+                        item(
+                            key = "videos_coverflow_featured",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "video_featured_strip"
+                        ) {
+                            Column(modifier = Modifier.padding(bottom = 6.dp)) {
+                                Text(
+                                    text = "Destacados",
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                                CoverFlowCarousel(
+                                    items = featuredVideos,
+                                    key = { _, v -> "vid_cf_${v.id}" },
+                                    baseCardWidth = 204.dp,
+                                    onItemClick = { _, video ->
+                                        if (!pinchController.isClickSuppressed()) {
+                                            onPlayVideo(video)
+                                        }
+                                    },
+                                    contentType = "featured_video"
+                                ) { _, video, isCentered, _, onCardClick ->
+                                    VideoGridCard(
+                                        video = video,
+                                        thumbWidthPx = thumbWidthPx,
+                                        thumbHeightPx = thumbHeightPx,
+                                        strong = isCentered,
+                                        tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                        onPlayVideo = onCardClick
+                                    )
+                                }
                             }
                         }
-                    )
+                    }
+
+                    gridItemsIndexed(
+                        items = draggableVideos,
+                        key = { _, it -> "vid_grid_${it.id}" },
+                        contentType = { _, _ -> "video_card" }
+                    ) { idx, video ->
+                        val itemKey = "vid_grid_${video.id}"
+                        val isDragging = gridDragState.isDragging(itemKey)
+                        val dragScale by animateFloatAsState(
+                            targetValue = if (isDragging && effects.effectiveAnimations) 1.045f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "vid_grid_drag"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .then(
+                                    if (isDragging) Modifier
+                                    else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                )
+                                .zIndex(if (isDragging) 18f else 0f)
+                                .graphicsLayer {
+                                    translationX = gridDragState.currentDisplacementXFor(itemKey)
+                                    translationY = gridDragState.currentDisplacementYFor(itemKey)
+                                    scaleX = dragScale
+                                    scaleY = dragScale
+                                }
+                                .then(
+                                    if (isDragging) {
+                                        Modifier.border(
+                                            BorderStroke(1.6.dp, palette.accentSecondary.copy(alpha = 0.9f)),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                    } else Modifier
+                                )
+                                .pointerInput(gridDragState, itemKey) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            gridDragState.startDrag(itemKey, idx)
+                                            haptics.impact()
+                                        },
+                                        onDragEnd = { gridDragState.endDrag() },
+                                        onDragCancel = { gridDragState.endDrag() },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            gridDragState.onDragBy(dragAmount.x, dragAmount.y)
+                                        }
+                                    )
+                                }
+                        ) {
+                            VideoGridCard(
+                                video = video,
+                                thumbWidthPx = thumbWidthPx,
+                                thumbHeightPx = thumbHeightPx,
+                                strong = isDragging,
+                                tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                dragBadgePosition = if (isDragging) idx + 1 else null,
+                                onPlayVideo = {
+                                    if (!pinchController.isClickSuppressed() && gridDragState.draggingKey == null) {
+                                        haptics.tick()
+                                        onPlayVideo(video)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
+
+            PinchZoomOverlayBadge(
+                label = zoomFeedbackLabel,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+            )
         }
     }
 }
@@ -315,6 +592,8 @@ private fun VideoGridCard(
     thumbHeightPx: Int,
     strong: Boolean = false,
     tier: LumaGlassTier = LumaGlassTier.CARD,
+    customThumbHeight: androidx.compose.ui.unit.Dp? = null,
+    dragBadgePosition: Int? = null,
     onPlayVideo: () -> Unit
 ) {
     val palette = LocalLumaPalette.current
@@ -349,7 +628,10 @@ private fun VideoGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 10f)
+                    .then(
+                        if (customThumbHeight != null) Modifier.height(customThumbHeight)
+                        else Modifier.aspectRatio(16f / 10f)
+                    )
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.backgroundMid),
                 contentAlignment = Alignment.Center
@@ -377,6 +659,15 @@ private fun VideoGridCard(
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (dragBadgePosition != null) {
+                    DragPositionBadge(
+                        positionOneBased = dragBadgePosition,
+                        accentColor = palette.accentSecondary,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
                     )
                 }
                 Text(

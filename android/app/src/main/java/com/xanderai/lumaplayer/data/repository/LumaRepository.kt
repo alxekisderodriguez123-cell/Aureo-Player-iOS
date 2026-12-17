@@ -77,6 +77,15 @@ class LumaRepository(
         .observeFavoriteIds()
         .map { it.toSet() }
 
+    val customOrdersFlow: Flow<Map<String, List<String>>> = database.customOrderDao()
+        .observeAllOrders()
+        .map { list ->
+            list.groupBy { it.collectionKey }
+                .mapValues { (_, entries) ->
+                    entries.sortedBy { it.position }.map { it.itemKey }
+                }
+        }
+
     val playlistsFlow: Flow<List<Playlist>> = combine(
         database.playlistDao().observePlaylists(),
         database.playlistDao().observeAllPlaylistTracks(),
@@ -344,6 +353,10 @@ class LumaRepository(
 
     suspend fun reorderPlaylist(playlistId: Long, orderedTrackIds: List<Long>) {
         database.playlistDao().replacePlaylistOrder(playlistId, orderedTrackIds)
+    }
+
+    suspend fun saveCustomOrder(collectionKey: String, orderedItemKeys: List<String>) {
+        database.customOrderDao().replaceOrder(collectionKey, orderedItemKeys)
     }
 
     fun exportPlaylistToJson(playlist: Playlist): String {

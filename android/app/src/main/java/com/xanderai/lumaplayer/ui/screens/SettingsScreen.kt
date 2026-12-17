@@ -85,6 +85,7 @@ import coil.compose.AsyncImage
 import com.xanderai.lumaplayer.data.model.AccentPreset
 import com.xanderai.lumaplayer.data.model.DuplicateGroup
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
+import com.xanderai.lumaplayer.data.model.LibraryViewStyle
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.MotionIntensity
 import com.xanderai.lumaplayer.data.model.QueueBehavior
@@ -130,6 +131,8 @@ fun SettingsScreen(
     onSetVisualizerEnabled: (Boolean) -> Unit,
     onSetGestureSensitivity: (GestureSensitivity) -> Unit,
     onSetCoverFlowEnabled: (Boolean) -> Unit = {},
+    onSetLibraryViewStyle: (LibraryViewStyle) -> Unit = {},
+    onSetTransitionSpeed: (Float) -> Unit = {},
     onSetCoverFlowPerspective: (Float) -> Unit = {},
     onSetCardScale: (Float) -> Unit = {},
     onSetPinchZoomEnabled: (Boolean) -> Unit = {},
@@ -397,28 +400,57 @@ fun SettingsScreen(
                     }
                 )
 
-                SettingsToggleRow(
-                    icon = Icons.Rounded.ViewCarousel,
-                    title = "Carrusel Cover Flow 3D",
-                    subtitle = "Perspectiva envolvente en Inicio, Música, Vídeos y Playlists",
-                    checked = settings.coverFlowEnabled,
-                    onCheckedChange = {
-                        haptics.tick()
-                        onSetCoverFlowEnabled(it)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.ViewCarousel, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Estilo de visualización en bibliotecas",
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                )
+                    SegmentedChoiceRow(
+                        options = listOf(
+                            LibraryViewStyle.COVER_FLOW to "Cover Flow",
+                            LibraryViewStyle.VERTICAL_WHEEL to "Rueda 3D",
+                            LibraryViewStyle.TRADITIONAL to "Tradicional"
+                        ),
+                        selected = settings.libraryViewStyle,
+                        onSelect = { style ->
+                            haptics.tick()
+                            onSetLibraryViewStyle(style)
+                            onSetCoverFlowEnabled(style == LibraryViewStyle.COVER_FLOW)
+                        }
+                    )
+                    Text(
+                        text = settings.libraryViewStyle.subtitle,
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                }
 
-                if (settings.coverFlowEnabled) {
+                if (settings.libraryViewStyle != LibraryViewStyle.TRADITIONAL) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                         SettingsSliderRow(
-                            label = "Profundidad 3D Cover Flow",
+                            label = if (settings.libraryViewStyle == LibraryViewStyle.VERTICAL_WHEEL) {
+                                "Profundidad 3D Rueda Vertical"
+                            } else {
+                                "Profundidad 3D Cover Flow"
+                            },
                             valueLabel = "${(settings.coverFlowPerspective * 100).toInt()}%",
                             value = settings.coverFlowPerspective,
                             valueRange = 0.25f..1.4f,
                             onValueChange = onSetCoverFlowPerspective
                         )
                         SettingsSliderRow(
-                            label = "Tamaño de tarjetas en carrusel",
+                            label = "Tamaño de tarjetas",
                             valueLabel = "${(settings.cardScale * 100).toInt()}%",
                             value = settings.cardScale,
                             valueRange = 0.85f..1.2f,
@@ -427,10 +459,20 @@ fun SettingsScreen(
                     }
                 }
 
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SettingsSliderRow(
+                        label = "Velocidad de transiciones",
+                        valueLabel = "${String.format("%.1f", settings.transitionSpeed)}×",
+                        value = settings.transitionSpeed,
+                        valueRange = 0.55f..1.50f,
+                        onValueChange = onSetTransitionSpeed
+                    )
+                }
+
                 SettingsToggleRow(
                     icon = Icons.Rounded.ZoomIn,
-                    title = "Zoom con dos dedos en bibliotecas",
-                    subtitle = "Pellizca para cambiar densidad de columnas en canciones, álbumes y vídeos",
+                    title = "Zoom dinámico con dos dedos",
+                    subtitle = "Pellizca para ajustar densidad y tamaño con transición progresiva",
                     checked = settings.pinchZoomEnabled,
                     onCheckedChange = {
                         haptics.tick()
@@ -468,7 +510,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Intensidad de animaciones",
+                        text = "Intensidad de efectos de movimiento",
                         color = palette.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium

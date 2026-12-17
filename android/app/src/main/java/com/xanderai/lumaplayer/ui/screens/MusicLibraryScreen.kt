@@ -7,12 +7,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,12 +38,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
@@ -75,12 +82,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.xanderai.lumaplayer.data.model.AlbumGroup
 import com.xanderai.lumaplayer.data.model.ArtistGroup
 import com.xanderai.lumaplayer.data.model.AudioTrack
@@ -88,16 +98,25 @@ import com.xanderai.lumaplayer.data.model.DurationFilter
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.SortOrder
+import com.xanderai.lumaplayer.data.model.applyCustomOrder
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
+import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
 import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
+import com.xanderai.lumaplayer.ui.components.PinchZoomOverlayBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
+import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
+import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
+import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberPinchZoomController
+import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
+import com.xanderai.lumaplayer.ui.components.verticalWheel3DEffect
+import com.xanderai.lumaplayer.ui.components.verticalWheelZIndex
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import java.io.File
@@ -120,11 +139,16 @@ fun MusicLibraryScreen(
     onChangeSongsZoom: (Int) -> Unit = {},
     onChangeAlbumsZoom: (Int) -> Unit = {},
     onChangeArtistsZoom: (Int) -> Unit = {},
+    customOrders: Map<String, List<String>> = emptyMap(),
+    onSaveCustomOrder: (String, List<String>) -> Unit = { _, _ -> },
     isScanning: Boolean,
     permissionState: MediaPermissionState,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     initialSearchOpen: Boolean = false,
+    initialOnlyFavorites: Boolean = false,
+    favoritesOnlyMode: Boolean = false,
+    onBack: (() -> Unit)? = null,
     onRefresh: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
     onEnqueueNext: (AudioTrack) -> Unit,
@@ -143,28 +167,47 @@ fun MusicLibraryScreen(
 
     val songsListState = rememberLazyListState()
     val albumsGridState = rememberLazyGridState()
+    val albumsWheelState = rememberLazyListState()
     val artistsGridState = rememberLazyGridState()
+    val artistsWheelState = rememberLazyListState()
 
     val zoomSongs = songsZoomLevel.coerceIn(0, 2)
     val zoomAlbumsCols = albumsZoomColumns.coerceIn(1, 4)
     val zoomArtistsCols = artistsZoomColumns.coerceIn(1, 4)
     val resolvedAccent = activeAccentColor ?: palette.accentSecondary
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 Canciones, 1 Álbumes, 2 Artistas
+    val songsOrderKey = if (favoritesOnlyMode) "favorite_songs" else "songs"
+
+    var selectedTab by rememberSaveable(favoritesOnlyMode) { mutableIntStateOf(0) } // 0 Canciones, 1 Álbumes, 2 Artistas
     var searchOpen by rememberSaveable { mutableStateOf(initialSearchOpen) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var onlyFavorites by rememberSaveable { mutableStateOf(false) }
-    var sortOrder by rememberSaveable { mutableStateOf(SortOrder.DATE_ADDED) }
+    var onlyFavorites by rememberSaveable(favoritesOnlyMode, initialOnlyFavorites) {
+        mutableStateOf(favoritesOnlyMode || initialOnlyFavorites)
+    }
+    var sortOrder by rememberSaveable(songsOrderKey) {
+        mutableStateOf(
+            if (!customOrders[songsOrderKey].isNullOrEmpty()) SortOrder.CUSTOM
+            else SortOrder.DATE_ADDED
+        )
+    }
     var sortAscending by rememberSaveable { mutableStateOf(false) }
     var durationFilter by rememberSaveable { mutableStateOf(DurationFilter.ALL) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var highlightedTrackId by remember { mutableStateOf<Long?>(null) }
+    var zoomFeedbackLabel by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(highlightedTrackId) {
         if (highlightedTrackId != null) {
             delay(650L)
             highlightedTrackId = null
+        }
+    }
+
+    LaunchedEffect(zoomFeedbackLabel, pinchController.isPinching) {
+        if (zoomFeedbackLabel != null && !pinchController.isPinching) {
+            delay(850L)
+            zoomFeedbackLabel = null
         }
     }
 
@@ -183,9 +226,21 @@ fun MusicLibraryScreen(
         }
     }
 
-    val filteredTracks = remember(tracks, searchQuery, onlyFavorites, sortOrder, sortAscending, durationFilter, favoriteIds) {
+    val effectiveFavOnly = favoritesOnlyMode || onlyFavorites
+    val savedSongsOrder = customOrders[songsOrderKey]
+
+    val filteredTracks = remember(
+        tracks,
+        searchQuery,
+        effectiveFavOnly,
+        sortOrder,
+        sortAscending,
+        durationFilter,
+        favoriteIds,
+        savedSongsOrder
+    ) {
         val base = tracks.asSequence()
-            .filter { !onlyFavorites || favoriteIds.contains(it.id) }
+            .filter { !effectiveFavOnly || favoriteIds.contains(it.id) }
             .filter { it.durationMs in durationFilter.minMs..durationFilter.maxMs }
             .filter {
                 searchQuery.isBlank() ||
@@ -195,23 +250,67 @@ fun MusicLibraryScreen(
             }
             .toList()
 
-        val sorted = when (sortOrder) {
-            SortOrder.TITLE -> base.sortedBy { it.title.lowercase() }
-            SortOrder.ARTIST -> base.sortedBy { it.artist.lowercase() }
-            SortOrder.ALBUM -> base.sortedBy { it.album.lowercase() }
-            SortOrder.DURATION -> base.sortedBy { it.durationMs }
-            SortOrder.DATE_ADDED -> base.sortedBy { it.dateAddedSec }
+        when (sortOrder) {
+            SortOrder.CUSTOM -> applyCustomOrder(base, savedSongsOrder) { it.id.toString() }
+            SortOrder.TITLE -> {
+                val sorted = base.sortedBy { it.title.lowercase() }
+                if (sortAscending) sorted else sorted.reversed()
+            }
+            SortOrder.ARTIST -> {
+                val sorted = base.sortedBy { it.artist.lowercase() }
+                if (sortAscending) sorted else sorted.reversed()
+            }
+            SortOrder.ALBUM -> {
+                val sorted = base.sortedBy { it.album.lowercase() }
+                if (sortAscending) sorted else sorted.reversed()
+            }
+            SortOrder.DURATION -> {
+                val sorted = base.sortedBy { it.durationMs }
+                if (sortAscending) sorted else sorted.reversed()
+            }
+            SortOrder.DATE_ADDED -> {
+                val sorted = base.sortedBy { it.dateAddedSec }
+                if (sortAscending) sorted else sorted.reversed()
+            }
         }
-        if (sortAscending) sorted else sorted.reversed()
     }
 
-    val latestFilteredTracks by rememberUpdatedState(filteredTracks)
+    var draggableTracks by remember(filteredTracks) { mutableStateOf(filteredTracks) }
+    val latestDraggableTracks by rememberUpdatedState(draggableTracks)
+
+    val songsDragState = rememberLazyListDragReorderState(
+        listState = songsListState,
+        itemKeyPrefix = "song_",
+        dataCount = { draggableTracks.size },
+        onMove = { from, to ->
+            if (from in draggableTracks.indices && to in draggableTracks.indices && from != to) {
+                val mutable = draggableTracks.toMutableList()
+                val moved = mutable.removeAt(from)
+                mutable.add(to, moved)
+                draggableTracks = mutable
+                haptics.tick()
+            }
+        },
+        onDragStopped = {
+            val movedIds = draggableTracks.map { it.id.toString() }
+            val merged = if (favoritesOnlyMode) {
+                movedIds
+            } else {
+                val movedSet = movedIds.toHashSet()
+                val tailIds = tracks.map { it.id.toString() }.filter { it !in movedSet }
+                movedIds + tailIds
+            }
+            onSaveCustomOrder(songsOrderKey, merged)
+            sortOrder = SortOrder.CUSTOM
+        }
+    )
+
     val handleTrackClick: (Int, AudioTrack) -> Unit = remember {
         { idx, track ->
-            if (!pinchController.isClickSuppressed()) {
+            if (!pinchController.isClickSuppressed() && songsDragState.draggingKey == null) {
                 haptics.tick()
                 highlightedTrackId = track.id
-                onPlayTracks(latestFilteredTracks, idx)
+                onPlayTracks(latestDraggableTracks, idx)
             }
         }
     }
@@ -248,112 +347,101 @@ fun MusicLibraryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header
+        // Accessible Header with guaranteed prominent Search button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column {
+            if (favoritesOnlyMode && onBack != null) {
+                IconButton(
+                    onClick = {
+                        haptics.tick()
+                        onBack()
+                    },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Volver",
+                        tint = palette.textPrimary
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Biblioteca",
+                    text = if (effectiveFavOnly) "Favoritos" else "Biblioteca",
                     color = palette.textPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${tracks.size} canciones · ${albums.size} álbumes",
+                    text = if (effectiveFavOnly) {
+                        "${filteredTracks.size} canciones favoritas"
+                    } else {
+                        "${tracks.size} canciones · ${albums.size} álbumes"
+                    },
                     color = palette.textMuted,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onlyFavorites = !onlyFavorites }) {
-                    Icon(
-                        imageVector = if (onlyFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Filtrar favoritos",
-                        tint = if (onlyFavorites) palette.accentSecondary else palette.textPrimary
-                    )
-                }
-                Box {
-                    IconButton(onClick = { filterMenuExpanded = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.FilterList,
-                            contentDescription = "Filtrar por duración",
-                            tint = if (durationFilter != DurationFilter.ALL) palette.accentSecondary else palette.textPrimary
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = filterMenuExpanded,
-                        onDismissRequest = { filterMenuExpanded = false }
-                    ) {
-                        DurationFilter.entries.forEach { df ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (df == durationFilter) "✓ ${df.label}" else df.label
-                                    )
-                                },
-                                onClick = {
-                                    durationFilter = df
-                                    filterMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                Box {
-                    IconButton(onClick = { sortMenuExpanded = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sort,
-                            contentDescription = "Ordenar",
-                            tint = palette.textPrimary
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        SortOrder.entries.forEach { order ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (order == sortOrder) "✓ ${order.label}" else order.label)
-                                },
-                                onClick = {
-                                    sortOrder = order
-                                    sortMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                IconButton(onClick = { sortAscending = !sortAscending }) {
-                    Icon(
-                        imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
-                        contentDescription = if (sortAscending) "Orden ascendente" else "Orden descendente",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Actualizar biblioteca",
-                        tint = palette.textPrimary
-                    )
-                }
-                IconButton(onClick = {
+
+            LiquidGlassCard(
+                cornerRadius = 14.dp,
+                strong = searchOpen,
+                tier = LumaGlassTier.ROW,
+                enableBackdropBlur = false,
+                onClick = {
+                    haptics.tick()
                     searchOpen = !searchOpen
                     if (!searchOpen) searchQuery = ""
-                }) {
+                },
+                modifier = if (searchOpen) {
+                    Modifier.border(
+                        BorderStroke(1.2.dp, resolvedAccent.copy(alpha = 0.7f)),
+                        RoundedCornerShape(14.dp)
+                    )
+                } else Modifier
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Icon(
                         imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                        contentDescription = "Buscar",
-                        tint = palette.textPrimary
+                        contentDescription = if (searchOpen) "Cerrar búsqueda" else "Buscar en biblioteca",
+                        tint = if (searchOpen) resolvedAccent else palette.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (searchOpen) "Cerrar" else "Buscar",
+                        color = if (searchOpen) resolvedAccent else palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
+            }
+
+            IconButton(
+                onClick = {
+                    haptics.tick()
+                    onRefresh()
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Actualizar biblioteca",
+                    tint = palette.textPrimary
+                )
             }
         }
 
@@ -362,6 +450,24 @@ fun MusicLibraryScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Buscar por canción, artista o álbum...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = palette.textMuted
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Limpiar búsqueda",
+                                tint = palette.textSecondary
+                            )
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -373,80 +479,167 @@ fun MusicLibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(bottom = 10.dp)
+                    .padding(bottom = 8.dp)
             )
         }
 
-        // Segmented Tabs with sliding capsule indicator: Canciones / Álbumes / Artistas
-        LiquidGlassCard(
+        // Compact Filters & Sort Row (cleanly prevents header crowding on compact screens)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp),
-            cornerRadius = 18.dp,
-            tier = LumaGlassTier.ROW
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val tabLabels = listOf("Canciones", "Álbumes", "Artistas")
-            BoxWithConstraints(
+            if (!favoritesOnlyMode) {
+                LibraryControlChip(
+                    icon = if (onlyFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = if (onlyFavorites) "Favoritos (${favoriteIds.size})" else "Favoritos",
+                    active = onlyFavorites,
+                    accentColor = resolvedAccent,
+                    onClick = {
+                        haptics.tick()
+                        onlyFavorites = !onlyFavorites
+                        if (onlyFavorites) selectedTab = 0
+                    }
+                )
+            }
+
+            Box {
+                LibraryControlChip(
+                    icon = Icons.Rounded.FilterList,
+                    label = if (durationFilter == DurationFilter.ALL) "Duración" else durationFilter.label,
+                    active = durationFilter != DurationFilter.ALL,
+                    accentColor = resolvedAccent,
+                    onClick = { filterMenuExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = filterMenuExpanded,
+                    onDismissRequest = { filterMenuExpanded = false }
+                ) {
+                    DurationFilter.entries.forEach { df ->
+                        DropdownMenuItem(
+                            text = { Text(if (df == durationFilter) "✓ ${df.label}" else df.label) },
+                            onClick = {
+                                durationFilter = df
+                                filterMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Box {
+                LibraryControlChip(
+                    icon = Icons.Rounded.Sort,
+                    label = "Orden: ${sortOrder.label}",
+                    active = sortOrder == SortOrder.CUSTOM,
+                    accentColor = resolvedAccent,
+                    onClick = { sortMenuExpanded = true }
+                )
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false }
+                ) {
+                    SortOrder.entries.forEach { order ->
+                        DropdownMenuItem(
+                            text = { Text(if (order == sortOrder) "✓ ${order.label}" else order.label) },
+                            onClick = {
+                                sortOrder = order
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (sortOrder != SortOrder.CUSTOM) {
+                LibraryControlChip(
+                    icon = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                    label = if (sortAscending) "Ascendente" else "Descendente",
+                    active = false,
+                    accentColor = resolvedAccent,
+                    onClick = {
+                        haptics.tick()
+                        sortAscending = !sortAscending
+                    }
+                )
+            }
+        }
+
+        // Segmented Tabs (hidden in dedicated Favorites-only view)
+        if (!favoritesOnlyMode) {
+            LiquidGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(4.dp)
+                    .padding(horizontal = 18.dp),
+                cornerRadius = 18.dp,
+                tier = LumaGlassTier.ROW
             ) {
-                val tabWidth = maxWidth / tabLabels.size
-                val indicatorOffsetState = animateDpAsState(
-                    targetValue = tabWidth * selectedTab,
-                    animationSpec = if (effects.effectiveAnimations) {
-                        spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    } else tween(1),
-                    label = "library_tab_indicator"
-                )
-                val tabPillShape = remember { RoundedCornerShape(14.dp) }
-                val tabPillBrush = remember(palette.accentPrimary, palette.accentSecondary) {
-                    Brush.horizontalGradient(
-                        listOf(palette.accentPrimary, palette.accentSecondary.copy(alpha = 0.85f))
-                    )
-                }
-                Box(
+                val tabLabels = listOf("Canciones", "Álbumes", "Artistas")
+                BoxWithConstraints(
                     modifier = Modifier
-                        .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
-                        .width(tabWidth)
-                        .height(38.dp)
-                        .clip(tabPillShape)
-                        .background(tabPillBrush)
-                        .border(1.dp, palette.glassHighlightBorder.copy(alpha = 0.4f), tabPillShape)
-                )
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    tabLabels.forEachIndexed { idx, label ->
-                        val active = selectedTab == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
-                                    haptics.tick()
-                                    selectedTab = idx
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) Color.White else palette.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                        .fillMaxWidth()
+                        .padding(4.dp)
+                ) {
+                    val tabWidth = maxWidth / tabLabels.size
+                    val indicatorOffsetState = animateDpAsState(
+                        targetValue = tabWidth * selectedTab,
+                        animationSpec = if (effects.effectiveAnimations) {
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
                             )
+                        } else tween(1),
+                        label = "library_tab_indicator"
+                    )
+                    val tabPillShape = remember { RoundedCornerShape(14.dp) }
+                    val tabPillBrush = remember(palette.accentPrimary, palette.accentSecondary) {
+                        Brush.horizontalGradient(
+                            listOf(palette.accentPrimary, palette.accentSecondary.copy(alpha = 0.85f))
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
+                            .width(tabWidth)
+                            .height(38.dp)
+                            .clip(tabPillShape)
+                            .background(tabPillBrush)
+                            .border(1.dp, palette.glassHighlightBorder.copy(alpha = 0.4f), tabPillShape)
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        tabLabels.forEachIndexed { idx, label ->
+                            val active = selectedTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        haptics.tick()
+                                        selectedTab = idx
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color.White else palette.textSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(10.dp))
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         if (!permissionState.audioGranted && permissionState.promptCompleted) {
             MediaPermissionExplanatoryView(
@@ -459,222 +652,297 @@ fun MusicLibraryScreen(
             return@Column
         }
 
-        when (selectedTab) {
-            0 -> {
-                if (filteredTracks.isEmpty()) {
-                    EmptyMediaState(
-                        title = if (isScanning) "Escaneando biblioteca musical…" else "Sin canciones disponibles",
-                        subtitle = if (isScanning) {
-                            "Leyendo metadatos ID3 y carátulas incrustadas de tus archivos locales."
-                        } else {
-                            "No se encontraron pistas que coincidan con tus filtros actuales."
-                        },
-                        onRefresh = onRefresh
-                    )
-                } else {
-                    LazyColumn(
-                        state = songsListState,
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .lumaPinchToZoom(
-                                enabled = effects.pinchZoomEnabled,
-                                controller = pinchController,
-                                sensitivity = effects.gestureSensitivity,
-                                onZoomIn = {
-                                    if (zoomSongs < 2) {
-                                        val anchor = songsListState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeSongsZoom(zoomSongs + 1)
-                                        scope.launch { songsListState.scrollToItem(anchor) }
-                                    }
-                                },
-                                onZoomOut = {
-                                    if (zoomSongs > 0) {
-                                        val anchor = songsListState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeSongsZoom(zoomSongs - 1)
-                                        scope.launch { songsListState.scrollToItem(anchor) }
-                                    }
-                                }
-                            )
-                    ) {
-                        itemsIndexed(
-                            items = filteredTracks,
-                            key = { _, item -> item.id },
-                            contentType = { _, _ -> "track_row" }
-                        ) { idx, track ->
-                            TrackRow(
-                                index = idx,
-                                track = track,
-                                zoomLevel = zoomSongs,
-                                isCurrentTrack = track.id == currentPlayingId,
-                                isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
-                                activeAccent = resolvedAccent,
-                                isTempHighlighted = track.id == highlightedTrackId,
-                                isFavorite = favoriteIds.contains(track.id),
-                                onTrackClick = handleTrackClick,
-                                onToggleFavoriteTrack = handleToggleFavorite,
-                                onEnqueueNext = onEnqueueNext,
-                                onEnqueueEnd = onEnqueueEnd,
-                                onRequestAddToPlaylist = handleRequestAddToPlaylist,
-                                onShowInfo = handleShowInfo,
-                                onEditMetadata = handleEditMetadata,
-                                onChangeCover = handleChangeCover,
-                                onExcludeFolder = handleExcludeFolder
-                            )
-                        }
-                    }
-                }
-            }
+        val activeTab = if (favoritesOnlyMode) 0 else selectedTab
 
-            1 -> {
-                val filteredAlbums = remember(albums, searchQuery) {
-                    if (searchQuery.isBlank()) albums
-                    else albums.filter {
-                        it.name.contains(searchQuery, ignoreCase = true) ||
-                            it.artist.contains(searchQuery, ignoreCase = true)
-                    }
-                }
-                val featuredAlbums = remember(filteredAlbums) { filteredAlbums.take(10) }
-                if (filteredAlbums.isEmpty()) {
-                    EmptyMediaState(
-                        title = "Sin álbumes",
-                        subtitle = "Agrega música local o actualiza el escaneo de tu biblioteca.",
-                        onRefresh = onRefresh
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        state = albumsGridState,
-                        columns = GridCells.Fixed(zoomAlbumsCols),
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (zoomAlbumsCols >= 3) 8.dp else 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (zoomAlbumsCols >= 3) 8.dp else 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .lumaPinchToZoom(
-                                enabled = effects.pinchZoomEnabled,
-                                controller = pinchController,
-                                sensitivity = effects.gestureSensitivity,
-                                onZoomIn = {
-                                    if (zoomAlbumsCols > 1) {
-                                        val anchor = albumsGridState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeAlbumsZoom(zoomAlbumsCols - 1)
-                                        scope.launch { albumsGridState.scrollToItem(anchor) }
-                                    }
-                                },
-                                onZoomOut = {
-                                    if (zoomAlbumsCols < 4) {
-                                        val anchor = albumsGridState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeAlbumsZoom(zoomAlbumsCols + 1)
-                                        scope.launch { albumsGridState.scrollToItem(anchor) }
-                                    }
-                                }
-                            )
-                    ) {
-                        if (!searchOpen && featuredAlbums.size > 1) {
-                            item(
-                                key = "albums_coverflow_strip",
-                                span = { GridItemSpan(maxLineSpan) },
-                                contentType = "albums_featured_strip"
-                            ) {
-                                Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                                    Text(
-                                        text = "Álbumes destacados",
-                                        color = palette.textSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(bottom = 2.dp)
-                                    )
-                                    CoverFlowCarousel(
-                                        items = featuredAlbums,
-                                        key = { _, a -> "alb_cf_${a.albumId}_${a.name}" },
-                                        baseCardWidth = 148.dp,
-                                        onItemClick = { _, album ->
-                                            if (!pinchController.isClickSuppressed()) {
-                                                onPlayTracks(album.tracks, 0)
+        Box(modifier = Modifier.weight(1f)) {
+            when (activeTab) {
+                0 -> {
+                    if (draggableTracks.isEmpty()) {
+                        EmptyMediaState(
+                            title = when {
+                                isScanning -> "Escaneando biblioteca musical…"
+                                effectiveFavOnly && searchQuery.isBlank() -> "Aún no tienes canciones favoritas"
+                                else -> "Sin canciones disponibles"
+                            },
+                            subtitle = when {
+                                isScanning -> "Leyendo metadatos ID3 y carátulas incrustadas de tus archivos locales."
+                                effectiveFavOnly && searchQuery.isBlank() ->
+                                    "Toca el icono de corazón en cualquier canción o en el reproductor para verla aquí."
+                                else -> "No se encontraron pistas que coincidan con tu búsqueda o filtros."
+                            },
+                            onRefresh = onRefresh
+                        )
+                    } else {
+                        val useVerticalWheel = effects.effectiveVerticalWheel && songsDragState.draggingKey == null
+                        val snapFling = rememberSnapFlingBehavior(lazyListState = songsListState)
+                        val wheelCenteredIndex by rememberVerticalWheelCenteredIndex(songsListState, useVerticalWheel)
+
+                        LazyColumn(
+                            state = songsListState,
+                            flingBehavior = if (useVerticalWheel) snapFling else ScrollableDefaults.flingBehavior(),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                                .lumaPinchToZoom(
+                                    enabled = effects.pinchZoomEnabled,
+                                    controller = pinchController,
+                                    sensitivity = effects.gestureSensitivity,
+                                    onZoomIn = {
+                                        if (zoomSongs < 2) {
+                                            val next = zoomSongs + 1
+                                            val anchor = songsListState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeSongsZoom(next)
+                                            zoomFeedbackLabel = when (next) {
+                                                0 -> "Vista compacta"
+                                                2 -> "Vista amplia"
+                                                else -> "Vista equilibrada"
                                             }
-                                        },
-                                        contentType = "album_featured"
-                                    ) { _, album, isCentered, cardWidth, onCardClick ->
-                                        val hasPlaying = album.tracks.any { it.id == currentPlayingId }
-                                        LiquidGlassCard(
-                                            cornerRadius = 18.dp,
-                                            strong = isCentered || hasPlaying,
-                                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
-                                            enableBackdropBlur = false,
-                                            onClick = onCardClick,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (hasPlaying) {
-                                                        Modifier.border(
-                                                            BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
-                                                            RoundedCornerShape(18.dp)
-                                                        )
-                                                    } else Modifier
-                                                )
-                                        ) {
-                                            Column(modifier = Modifier.padding(10.dp)) {
-                                                ArtworkThumbnail(
-                                                    artUri = album.artUri,
-                                                    title = album.name,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(cardWidth - 20.dp),
-                                                    cornerRadius = 12.dp,
-                                                    targetSizeDp = 140.dp
-                                                )
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Text(
-                                                    text = album.name,
-                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${album.tracks.size} pistas",
-                                                    color = palette.textMuted,
-                                                    fontSize = 11.sp
-                                                )
+                                            scope.launch { songsListState.scrollToItem(anchor) }
+                                        }
+                                    },
+                                    onZoomOut = {
+                                        if (zoomSongs > 0) {
+                                            val next = zoomSongs - 1
+                                            val anchor = songsListState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeSongsZoom(next)
+                                            zoomFeedbackLabel = when (next) {
+                                                0 -> "Vista compacta"
+                                                2 -> "Vista amplia"
+                                                else -> "Vista equilibrada"
                                             }
+                                            scope.launch { songsListState.scrollToItem(anchor) }
                                         }
                                     }
-                                }
+                                )
+                        ) {
+                            itemsIndexed(
+                                items = draggableTracks,
+                                key = { _, item -> "song_${item.id}" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { idx, track ->
+                                val itemKey = "song_${track.id}"
+                                val isDragging = songsDragState.isDragging(itemKey)
+                                val isWheelCentered = useVerticalWheel && idx == wheelCenteredIndex
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDragging && effects.effectiveAnimations) 1.03f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    label = "song_drag_scale"
+                                )
+
+                                TrackRow(
+                                    modifier = Modifier
+                                        .then(
+                                            if (isDragging) Modifier
+                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        )
+                                        .zIndex(verticalWheelZIndex(idx, wheelCenteredIndex, useVerticalWheel, isDragging))
+                                        .verticalWheel3DEffect(
+                                            listState = songsListState,
+                                            itemIndex = idx,
+                                            enabled = useVerticalWheel,
+                                            isDragging = isDragging,
+                                            itemSpacingDp = if (zoomSongs == 0) 6.dp else if (zoomSongs == 2) 10.dp else 8.dp
+                                        )
+                                        .graphicsLayer {
+                                            translationY += songsDragState.currentDisplacementFor(itemKey)
+                                            scaleX *= dragScale
+                                            scaleY *= dragScale
+                                        }
+                                        .pointerInput(songsDragState, itemKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    songsDragState.startDrag(itemKey, idx)
+                                                    haptics.impact()
+                                                },
+                                                onDragEnd = { songsDragState.endDrag() },
+                                                onDragCancel = { songsDragState.endDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    songsDragState.onDragBy(dragAmount.y)
+                                                }
+                                            )
+                                        },
+                                    index = idx,
+                                    positionBadgeNumber = if (isDragging) idx + 1 else null,
+                                    track = track,
+                                    zoomLevel = zoomSongs,
+                                    isCurrentTrack = track.id == currentPlayingId,
+                                    isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
+                                    isWheelCentered = isWheelCentered,
+                                    isDragging = isDragging,
+                                    activeAccent = resolvedAccent,
+                                    isTempHighlighted = track.id == highlightedTrackId,
+                                    isFavorite = favoriteIds.contains(track.id),
+                                    onTrackClick = handleTrackClick,
+                                    onToggleFavoriteTrack = handleToggleFavorite,
+                                    onEnqueueNext = onEnqueueNext,
+                                    onEnqueueEnd = onEnqueueEnd,
+                                    onRequestAddToPlaylist = handleRequestAddToPlaylist,
+                                    onShowInfo = handleShowInfo,
+                                    onEditMetadata = handleEditMetadata,
+                                    onChangeCover = handleChangeCover,
+                                    onExcludeFolder = handleExcludeFolder
+                                )
                             }
                         }
+                    }
+                }
 
-                        items(
-                            items = filteredAlbums,
-                            key = { "${it.albumId}_${it.name}" },
-                            contentType = { "album_card" }
-                        ) { album ->
-                            val hasPlaying = album.tracks.any { it.id == currentPlayingId }
-                            val compact = zoomAlbumsCols >= 3
-                            LiquidGlassCard(
-                                cornerRadius = if (compact) 16.dp else 20.dp,
-                                strong = hasPlaying,
-                                tier = LumaGlassTier.ROW,
-                                enableBackdropBlur = false,
-                                onClick = {
-                                    if (!pinchController.isClickSuppressed()) {
-                                        haptics.tick()
-                                        onPlayTracks(album.tracks, 0)
+                1 -> {
+                    val savedAlbumsOrder = customOrders["albums"]
+                    val filteredAlbums = remember(albums, searchQuery, savedAlbumsOrder) {
+                        val base = if (searchQuery.isBlank()) albums
+                        else albums.filter {
+                            it.name.contains(searchQuery, ignoreCase = true) ||
+                                it.artist.contains(searchQuery, ignoreCase = true)
+                        }
+                        applyCustomOrder(base, savedAlbumsOrder) { "${it.albumId}_${it.name}" }
+                    }
+                    var draggableAlbums by remember(filteredAlbums) { mutableStateOf(filteredAlbums) }
+                    val featuredAlbums = remember(draggableAlbums) { draggableAlbums.take(10) }
+
+                    if (draggableAlbums.isEmpty()) {
+                        EmptyMediaState(
+                            title = "Sin álbumes",
+                            subtitle = "Agrega música local o actualiza el escaneo de tu biblioteca.",
+                            onRefresh = onRefresh
+                        )
+                    } else if (effects.effectiveVerticalWheel) {
+                        val albumsWheelDragState = rememberLazyListDragReorderState(
+                            listState = albumsWheelState,
+                            itemKeyPrefix = "alb_wheel_",
+                            dataCount = { draggableAlbums.size },
+                            onMove = { from, to ->
+                                if (from in draggableAlbums.indices && to in draggableAlbums.indices && from != to) {
+                                    val mutable = draggableAlbums.toMutableList()
+                                    val moved = mutable.removeAt(from)
+                                    mutable.add(to, moved)
+                                    draggableAlbums = mutable
+                                    haptics.tick()
+                                }
+                            },
+                            onDragStopped = {
+                                val movedKeys = draggableAlbums.map { "${it.albumId}_${it.name}" }
+                                val movedSet = movedKeys.toHashSet()
+                                val tail = albums.map { "${it.albumId}_${it.name}" }.filter { it !in movedSet }
+                                onSaveCustomOrder("albums", movedKeys + tail)
+                            }
+                        )
+                        val wheelActive = albumsWheelDragState.draggingKey == null
+                        val wheelCentered by rememberVerticalWheelCenteredIndex(albumsWheelState, wheelActive)
+                        val snapFling = rememberSnapFlingBehavior(lazyListState = albumsWheelState)
+
+                        LazyColumn(
+                            state = albumsWheelState,
+                            flingBehavior = snapFling,
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                                .lumaPinchToZoom(
+                                    enabled = effects.pinchZoomEnabled,
+                                    controller = pinchController,
+                                    sensitivity = effects.gestureSensitivity,
+                                    onZoomIn = {
+                                        if (zoomAlbumsCols > 1) {
+                                            val next = zoomAlbumsCols - 1
+                                            haptics.tick()
+                                            onChangeAlbumsZoom(next)
+                                            zoomFeedbackLabel = "Tarjetas más grandes"
+                                        }
+                                    },
+                                    onZoomOut = {
+                                        if (zoomAlbumsCols < 4) {
+                                            val next = zoomAlbumsCols + 1
+                                            haptics.tick()
+                                            onChangeAlbumsZoom(next)
+                                            zoomFeedbackLabel = "Tarjetas compactas"
+                                        }
                                     }
-                                },
-                                modifier = if (hasPlaying) {
-                                    Modifier.border(
-                                        BorderStroke(1.4.dp, resolvedAccent.copy(alpha = 0.75f)),
-                                        RoundedCornerShape(if (compact) 16.dp else 20.dp)
-                                    )
-                                } else Modifier
-                            ) {
-                                if (zoomAlbumsCols == 1) {
+                                )
+                        ) {
+                            itemsIndexed(
+                                items = draggableAlbums,
+                                key = { _, a -> "alb_wheel_${a.albumId}_${a.name}" },
+                                contentType = { _, _ -> "album_wheel_card" }
+                            ) { idx, album ->
+                                val itemKey = "alb_wheel_${album.albumId}_${album.name}"
+                                val isDragging = albumsWheelDragState.isDragging(itemKey)
+                                val isWheelCentered = wheelActive && idx == wheelCentered
+                                val hasPlaying = album.tracks.any { it.id == currentPlayingId }
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    label = "alb_wheel_drag"
+                                )
+                                val thumbSize by animateDpAsState(
+                                    targetValue = when {
+                                        zoomAlbumsCols <= 1 -> 88.dp
+                                        zoomAlbumsCols == 2 -> 72.dp
+                                        else -> 56.dp
+                                    },
+                                    animationSpec = tween(effects.duration(220)),
+                                    label = "alb_wheel_thumb"
+                                )
+
+                                LiquidGlassCard(
+                                    cornerRadius = 20.dp,
+                                    strong = hasPlaying || isWheelCentered || isDragging,
+                                    tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    enableBackdropBlur = false,
+                                    onClick = {
+                                        if (!pinchController.isClickSuppressed() && albumsWheelDragState.draggingKey == null) {
+                                            haptics.tick()
+                                            onPlayTracks(album.tracks, 0)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isDragging) Modifier
+                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        )
+                                        .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
+                                        .verticalWheel3DEffect(
+                                            listState = albumsWheelState,
+                                            itemIndex = idx,
+                                            enabled = wheelActive,
+                                            isDragging = isDragging,
+                                            itemSpacingDp = 10.dp
+                                        )
+                                        .graphicsLayer {
+                                            translationY += albumsWheelDragState.currentDisplacementFor(itemKey)
+                                            scaleX *= dragScale
+                                            scaleY *= dragScale
+                                        }
+                                        .then(
+                                            if (hasPlaying || isDragging) {
+                                                Modifier.border(
+                                                    BorderStroke(1.5.dp, resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)),
+                                                    RoundedCornerShape(20.dp)
+                                                )
+                                            } else Modifier
+                                        )
+                                        .pointerInput(albumsWheelDragState, itemKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    albumsWheelDragState.startDrag(itemKey, idx)
+                                                    haptics.impact()
+                                                },
+                                                onDragEnd = { albumsWheelDragState.endDrag() },
+                                                onDragCancel = { albumsWheelDragState.endDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    albumsWheelDragState.onDragBy(dragAmount.y)
+                                                }
+                                            )
+                                        }
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -684,9 +952,9 @@ fun MusicLibraryScreen(
                                         ArtworkThumbnail(
                                             artUri = album.artUri,
                                             title = album.name,
-                                            modifier = Modifier.size(72.dp),
+                                            modifier = Modifier.size(thumbSize),
                                             cornerRadius = 14.dp,
-                                            targetSizeDp = 72.dp
+                                            targetSizeDp = thumbSize
                                         )
                                         Spacer(modifier = Modifier.width(14.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -706,6 +974,13 @@ fun MusicLibraryScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        if (isDragging) {
+                                            DragPositionBadge(
+                                                positionOneBased = idx + 1,
+                                                accentColor = resolvedAccent,
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            )
+                                        }
                                         if (hasPlaying) {
                                             MiniEqualizerIndicator(
                                                 isPlaying = isPlayingNow,
@@ -713,204 +988,460 @@ fun MusicLibraryScreen(
                                             )
                                         }
                                     }
-                                } else {
-                                    Column(modifier = Modifier.padding(if (compact) 7.dp else 10.dp)) {
-                                        Box {
-                                            ArtworkThumbnail(
-                                                artUri = album.artUri,
-                                                title = album.name,
+                                }
+                            }
+                        }
+                    } else {
+                        val showAlbumsCoverFlow = !searchOpen && featuredAlbums.size > 1 && effects.effectiveCoverFlow
+                        val albumsHeaderCount = if (showAlbumsCoverFlow) 1 else 0
+                        val albumsGridDragState = rememberLazyGridDragReorderState(
+                            gridState = albumsGridState,
+                            itemKeyPrefix = "alb_grid_",
+                            headerCount = { albumsHeaderCount },
+                            dataCount = { draggableAlbums.size },
+                            onMove = { from, to ->
+                                if (from in draggableAlbums.indices && to in draggableAlbums.indices && from != to) {
+                                    val mutable = draggableAlbums.toMutableList()
+                                    val moved = mutable.removeAt(from)
+                                    mutable.add(to, moved)
+                                    draggableAlbums = mutable
+                                    haptics.tick()
+                                }
+                            },
+                            onDragStopped = {
+                                val movedKeys = draggableAlbums.map { "${it.albumId}_${it.name}" }
+                                val movedSet = movedKeys.toHashSet()
+                                val tail = albums.map { "${it.albumId}_${it.name}" }.filter { it !in movedSet }
+                                onSaveCustomOrder("albums", movedKeys + tail)
+                            }
+                        )
+
+                        LazyVerticalGrid(
+                            state = albumsGridState,
+                            columns = GridCells.Fixed(zoomAlbumsCols),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 148.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (zoomAlbumsCols >= 3) 8.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (zoomAlbumsCols >= 3) 8.dp else 12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                                .lumaPinchToZoom(
+                                    enabled = effects.pinchZoomEnabled,
+                                    controller = pinchController,
+                                    sensitivity = effects.gestureSensitivity,
+                                    onZoomIn = {
+                                        if (zoomAlbumsCols > 1) {
+                                            val next = zoomAlbumsCols - 1
+                                            val anchor = albumsGridState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeAlbumsZoom(next)
+                                            zoomFeedbackLabel = "$next ${if (next == 1) "columna" else "columnas"}"
+                                            scope.launch { albumsGridState.scrollToItem(anchor) }
+                                        }
+                                    },
+                                    onZoomOut = {
+                                        if (zoomAlbumsCols < 4) {
+                                            val next = zoomAlbumsCols + 1
+                                            val anchor = albumsGridState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeAlbumsZoom(next)
+                                            zoomFeedbackLabel = "$next columnas"
+                                            scope.launch { albumsGridState.scrollToItem(anchor) }
+                                        }
+                                    }
+                                )
+                        ) {
+                            if (showAlbumsCoverFlow) {
+                                item(
+                                    key = "albums_coverflow_strip",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "albums_featured_strip"
+                                ) {
+                                    Column(modifier = Modifier.padding(bottom = 4.dp)) {
+                                        Text(
+                                            text = "Álbumes destacados",
+                                            color = palette.textSecondary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(bottom = 2.dp)
+                                        )
+                                        CoverFlowCarousel(
+                                            items = featuredAlbums,
+                                            key = { _, a -> "alb_cf_${a.albumId}_${a.name}" },
+                                            baseCardWidth = 148.dp,
+                                            onItemClick = { _, album ->
+                                                if (!pinchController.isClickSuppressed()) {
+                                                    onPlayTracks(album.tracks, 0)
+                                                }
+                                            },
+                                            contentType = "album_featured"
+                                        ) { _, album, isCentered, cardWidth, onCardClick ->
+                                            val hasPlaying = album.tracks.any { it.id == currentPlayingId }
+                                            LiquidGlassCard(
+                                                cornerRadius = 18.dp,
+                                                strong = isCentered || hasPlaying,
+                                                tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                                enableBackdropBlur = false,
+                                                onClick = onCardClick,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .aspectRatio(1f),
-                                                cornerRadius = if (compact) 10.dp else 14.dp,
-                                                targetSizeDp = if (compact) 100.dp else 140.dp
-                                            )
-                                            if (hasPlaying) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomEnd)
-                                                        .padding(6.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(Color.Black.copy(alpha = 0.65f))
-                                                        .padding(horizontal = 5.dp, vertical = 3.dp)
-                                                ) {
-                                                    MiniEqualizerIndicator(
-                                                        isPlaying = isPlayingNow,
-                                                        accentColor = resolvedAccent
+                                                    .then(
+                                                        if (hasPlaying) {
+                                                            Modifier.border(
+                                                                BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
+                                                                RoundedCornerShape(18.dp)
+                                                            )
+                                                        } else Modifier
+                                                    )
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    ArtworkThumbnail(
+                                                        artUri = album.artUri,
+                                                        title = album.name,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(cardWidth - 20.dp),
+                                                        cornerRadius = 12.dp,
+                                                        targetSizeDp = 140.dp
+                                                    )
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    Text(
+                                                        text = album.name,
+                                                        color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${album.tracks.size} pistas",
+                                                        color = palette.textMuted,
+                                                        fontSize = 11.sp
                                                     )
                                                 }
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(if (compact) 5.dp else 8.dp))
-                                        Text(
-                                            text = album.name,
-                                            color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                            fontSize = if (compact) 12.sp else 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    }
+                                }
+                            }
+
+                            gridItemsIndexed(
+                                items = draggableAlbums,
+                                key = { _, it -> "alb_grid_${it.albumId}_${it.name}" },
+                                contentType = { _, _ -> "album_card" }
+                            ) { idx, album ->
+                                val itemKey = "alb_grid_${album.albumId}_${album.name}"
+                                val isDragging = albumsGridDragState.isDragging(itemKey)
+                                val hasPlaying = album.tracks.any { it.id == currentPlayingId }
+                                val compact = zoomAlbumsCols >= 3
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDragging && effects.effectiveAnimations) 1.045f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    label = "alb_grid_drag"
+                                )
+
+                                LiquidGlassCard(
+                                    cornerRadius = if (compact) 16.dp else 20.dp,
+                                    strong = hasPlaying || isDragging,
+                                    tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    enableBackdropBlur = false,
+                                    onClick = {
+                                        if (!pinchController.isClickSuppressed() && albumsGridDragState.draggingKey == null) {
+                                            haptics.tick()
+                                            onPlayTracks(album.tracks, 0)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .then(
+                                            if (isDragging) Modifier
+                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
                                         )
-                                        Text(
-                                            text = "${album.artist} · ${album.tracks.size}",
-                                            color = palette.textSecondary,
-                                            fontSize = if (compact) 10.sp else 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                        .zIndex(if (isDragging) 18f else 0f)
+                                        .graphicsLayer {
+                                            translationX = albumsGridDragState.currentDisplacementXFor(itemKey)
+                                            translationY = albumsGridDragState.currentDisplacementYFor(itemKey)
+                                            scaleX = dragScale
+                                            scaleY = dragScale
+                                        }
+                                        .then(
+                                            if (hasPlaying || isDragging) {
+                                                Modifier.border(
+                                                    BorderStroke(
+                                                        if (isDragging) 1.6.dp else 1.4.dp,
+                                                        resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)
+                                                    ),
+                                                    RoundedCornerShape(if (compact) 16.dp else 20.dp)
+                                                )
+                                            } else Modifier
                                         )
+                                        .pointerInput(albumsGridDragState, itemKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    albumsGridDragState.startDrag(itemKey, idx)
+                                                    haptics.impact()
+                                                },
+                                                onDragEnd = { albumsGridDragState.endDrag() },
+                                                onDragCancel = { albumsGridDragState.endDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    albumsGridDragState.onDragBy(dragAmount.x, dragAmount.y)
+                                                }
+                                            )
+                                        }
+                                ) {
+                                    if (zoomAlbumsCols == 1) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ArtworkThumbnail(
+                                                artUri = album.artUri,
+                                                title = album.name,
+                                                modifier = Modifier.size(72.dp),
+                                                cornerRadius = 14.dp,
+                                                targetSizeDp = 72.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = album.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${album.artist} · ${album.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                )
+                                            }
+                                            if (hasPlaying) {
+                                                MiniEqualizerIndicator(
+                                                    isPlaying = isPlayingNow,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Column(modifier = Modifier.padding(if (compact) 7.dp else 10.dp)) {
+                                            Box {
+                                                ArtworkThumbnail(
+                                                    artUri = album.artUri,
+                                                    title = album.name,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .aspectRatio(1f),
+                                                    cornerRadius = if (compact) 10.dp else 14.dp,
+                                                    targetSizeDp = if (compact) 100.dp else 140.dp
+                                                )
+                                                if (isDragging) {
+                                                    DragPositionBadge(
+                                                        positionOneBased = idx + 1,
+                                                        accentColor = resolvedAccent,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .padding(6.dp)
+                                                    )
+                                                }
+                                                if (hasPlaying) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(6.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(Color.Black.copy(alpha = 0.65f))
+                                                            .padding(horizontal = 5.dp, vertical = 3.dp)
+                                                    ) {
+                                                        MiniEqualizerIndicator(
+                                                            isPlaying = isPlayingNow,
+                                                            accentColor = resolvedAccent
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(if (compact) 5.dp else 8.dp))
+                                            Text(
+                                                text = album.name,
+                                                color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                fontSize = if (compact) 12.sp else 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${album.artist} · ${album.tracks.size}",
+                                                color = palette.textSecondary,
+                                                fontSize = if (compact) 10.sp else 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            else -> {
-                val filteredArtists = remember(artists, searchQuery) {
-                    if (searchQuery.isBlank()) artists
-                    else artists.filter { it.name.contains(searchQuery, ignoreCase = true) }
-                }
-                val featuredArtists = remember(filteredArtists) { filteredArtists.take(10) }
-                if (filteredArtists.isEmpty()) {
-                    EmptyMediaState(
-                        title = "Sin artistas",
-                        subtitle = "Escanea tu dispositivo para agrupar tus pistas por artista.",
-                        onRefresh = onRefresh
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        state = artistsGridState,
-                        columns = GridCells.Fixed(zoomArtistsCols),
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (zoomArtistsCols >= 3) 8.dp else 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (zoomArtistsCols >= 3) 8.dp else 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .lumaPinchToZoom(
-                                enabled = effects.pinchZoomEnabled,
-                                controller = pinchController,
-                                sensitivity = effects.gestureSensitivity,
-                                onZoomIn = {
-                                    if (zoomArtistsCols > 1) {
-                                        val anchor = artistsGridState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeArtistsZoom(zoomArtistsCols - 1)
-                                        scope.launch { artistsGridState.scrollToItem(anchor) }
-                                    }
-                                },
-                                onZoomOut = {
-                                    if (zoomArtistsCols < 4) {
-                                        val anchor = artistsGridState.firstVisibleItemIndex
-                                        haptics.tick()
-                                        onChangeArtistsZoom(zoomArtistsCols + 1)
-                                        scope.launch { artistsGridState.scrollToItem(anchor) }
-                                    }
+                else -> {
+                    val savedArtistsOrder = customOrders["artists"]
+                    val filteredArtists = remember(artists, searchQuery, savedArtistsOrder) {
+                        val base = if (searchQuery.isBlank()) artists
+                        else artists.filter { it.name.contains(searchQuery, ignoreCase = true) }
+                        applyCustomOrder(base, savedArtistsOrder) { it.name }
+                    }
+                    var draggableArtists by remember(filteredArtists) { mutableStateOf(filteredArtists) }
+                    val featuredArtists = remember(draggableArtists) { draggableArtists.take(10) }
+
+                    if (draggableArtists.isEmpty()) {
+                        EmptyMediaState(
+                            title = "Sin artistas",
+                            subtitle = "Escanea tu dispositivo para agrupar tus pistas por artista.",
+                            onRefresh = onRefresh
+                        )
+                    } else if (effects.effectiveVerticalWheel) {
+                        val artistsWheelDragState = rememberLazyListDragReorderState(
+                            listState = artistsWheelState,
+                            itemKeyPrefix = "art_wheel_",
+                            dataCount = { draggableArtists.size },
+                            onMove = { from, to ->
+                                if (from in draggableArtists.indices && to in draggableArtists.indices && from != to) {
+                                    val mutable = draggableArtists.toMutableList()
+                                    val moved = mutable.removeAt(from)
+                                    mutable.add(to, moved)
+                                    draggableArtists = mutable
+                                    haptics.tick()
                                 }
-                            )
-                    ) {
-                        if (!searchOpen && featuredArtists.size > 1) {
-                            item(
-                                key = "artists_coverflow_strip",
-                                span = { GridItemSpan(maxLineSpan) },
-                                contentType = "artists_featured_strip"
-                            ) {
-                                Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                                    Text(
-                                        text = "Artistas destacados",
-                                        color = palette.textSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(bottom = 2.dp)
-                                    )
-                                    CoverFlowCarousel(
-                                        items = featuredArtists,
-                                        key = { _, a -> "art_cf_${a.name}" },
-                                        baseCardWidth = 142.dp,
-                                        onItemClick = { _, artist ->
-                                            if (!pinchController.isClickSuppressed()) {
-                                                onPlayTracks(artist.tracks, 0)
-                                            }
-                                        },
-                                        contentType = "artist_featured"
-                                    ) { _, artist, isCentered, _, onCardClick ->
-                                        val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
-                                        LiquidGlassCard(
-                                            cornerRadius = 20.dp,
-                                            strong = isCentered || hasPlaying,
-                                            tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
-                                            enableBackdropBlur = false,
-                                            onClick = onCardClick,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (hasPlaying) {
-                                                        Modifier.border(
-                                                            BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
-                                                            RoundedCornerShape(20.dp)
-                                                        )
-                                                    } else Modifier
-                                                )
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(12.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                ArtworkThumbnail(
-                                                    artUri = artist.artUri,
-                                                    title = artist.name,
-                                                    modifier = Modifier.size(86.dp),
-                                                    cornerRadius = 43.dp,
-                                                    targetSizeDp = 86.dp
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Text(
-                                                    text = artist.name,
-                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${artist.tracks.size} canciones",
-                                                    color = palette.textSecondary,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
+                            },
+                            onDragStopped = {
+                                val movedKeys = draggableArtists.map { it.name }
+                                val movedSet = movedKeys.toHashSet()
+                                val tail = artists.map { it.name }.filter { it !in movedSet }
+                                onSaveCustomOrder("artists", movedKeys + tail)
+                            }
+                        )
+                        val wheelActive = artistsWheelDragState.draggingKey == null
+                        val wheelCentered by rememberVerticalWheelCenteredIndex(artistsWheelState, wheelActive)
+                        val snapFling = rememberSnapFlingBehavior(lazyListState = artistsWheelState)
+
+                        LazyColumn(
+                            state = artistsWheelState,
+                            flingBehavior = snapFling,
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                                .lumaPinchToZoom(
+                                    enabled = effects.pinchZoomEnabled,
+                                    controller = pinchController,
+                                    sensitivity = effects.gestureSensitivity,
+                                    onZoomIn = {
+                                        if (zoomArtistsCols > 1) {
+                                            onChangeArtistsZoom(zoomArtistsCols - 1)
+                                            haptics.tick()
+                                            zoomFeedbackLabel = "Tarjetas más grandes"
+                                        }
+                                    },
+                                    onZoomOut = {
+                                        if (zoomArtistsCols < 4) {
+                                            onChangeArtistsZoom(zoomArtistsCols + 1)
+                                            haptics.tick()
+                                            zoomFeedbackLabel = "Tarjetas compactas"
                                         }
                                     }
-                                }
-                            }
-                        }
+                                )
+                        ) {
+                            itemsIndexed(
+                                items = draggableArtists,
+                                key = { _, a -> "art_wheel_${a.name}" },
+                                contentType = { _, _ -> "artist_wheel_card" }
+                            ) { idx, artist ->
+                                val itemKey = "art_wheel_${artist.name}"
+                                val isDragging = artistsWheelDragState.isDragging(itemKey)
+                                val isWheelCentered = wheelActive && idx == wheelCentered
+                                val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDragging && effects.effectiveAnimations) 1.035f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    label = "art_wheel_drag"
+                                )
+                                val avatarSize by animateDpAsState(
+                                    targetValue = when {
+                                        zoomArtistsCols <= 1 -> 74.dp
+                                        zoomArtistsCols == 2 -> 60.dp
+                                        else -> 48.dp
+                                    },
+                                    animationSpec = tween(effects.duration(220)),
+                                    label = "art_wheel_avatar"
+                                )
 
-                        items(
-                            items = filteredArtists,
-                            key = { it.name },
-                            contentType = { "artist_card" }
-                        ) { artist ->
-                            val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
-                            val compact = zoomArtistsCols >= 3
-                            LiquidGlassCard(
-                                cornerRadius = if (compact) 16.dp else 20.dp,
-                                strong = hasPlaying,
-                                tier = LumaGlassTier.ROW,
-                                enableBackdropBlur = false,
-                                onClick = {
-                                    if (!pinchController.isClickSuppressed()) {
-                                        haptics.tick()
-                                        onPlayTracks(artist.tracks, 0)
-                                    }
-                                },
-                                modifier = if (hasPlaying) {
-                                    Modifier.border(
-                                        BorderStroke(1.4.dp, resolvedAccent.copy(alpha = 0.75f)),
-                                        RoundedCornerShape(if (compact) 16.dp else 20.dp)
-                                    )
-                                } else Modifier
-                            ) {
-                                if (zoomArtistsCols == 1) {
+                                LiquidGlassCard(
+                                    cornerRadius = 20.dp,
+                                    strong = hasPlaying || isWheelCentered || isDragging,
+                                    tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    enableBackdropBlur = false,
+                                    onClick = {
+                                        if (!pinchController.isClickSuppressed() && artistsWheelDragState.draggingKey == null) {
+                                            haptics.tick()
+                                            onPlayTracks(artist.tracks, 0)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isDragging) Modifier
+                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        )
+                                        .zIndex(verticalWheelZIndex(idx, wheelCentered, wheelActive, isDragging))
+                                        .verticalWheel3DEffect(
+                                            listState = artistsWheelState,
+                                            itemIndex = idx,
+                                            enabled = wheelActive,
+                                            isDragging = isDragging,
+                                            itemSpacingDp = 10.dp
+                                        )
+                                        .graphicsLayer {
+                                            translationY += artistsWheelDragState.currentDisplacementFor(itemKey)
+                                            scaleX *= dragScale
+                                            scaleY *= dragScale
+                                        }
+                                        .then(
+                                            if (hasPlaying || isDragging) {
+                                                Modifier.border(
+                                                    BorderStroke(1.5.dp, resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)),
+                                                    RoundedCornerShape(20.dp)
+                                                )
+                                            } else Modifier
+                                        )
+                                        .pointerInput(artistsWheelDragState, itemKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    artistsWheelDragState.startDrag(itemKey, idx)
+                                                    haptics.impact()
+                                                },
+                                                onDragEnd = { artistsWheelDragState.endDrag() },
+                                                onDragCancel = { artistsWheelDragState.endDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    artistsWheelDragState.onDragBy(dragAmount.y)
+                                                }
+                                            )
+                                        }
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -920,9 +1451,9 @@ fun MusicLibraryScreen(
                                         ArtworkThumbnail(
                                             artUri = artist.artUri,
                                             title = artist.name,
-                                            modifier = Modifier.size(62.dp),
-                                            cornerRadius = 31.dp,
-                                            targetSizeDp = 62.dp
+                                            modifier = Modifier.size(avatarSize),
+                                            cornerRadius = avatarSize / 2,
+                                            targetSizeDp = avatarSize
                                         )
                                         Spacer(modifier = Modifier.width(14.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -940,6 +1471,13 @@ fun MusicLibraryScreen(
                                                 fontSize = 12.sp
                                             )
                                         }
+                                        if (isDragging) {
+                                            DragPositionBadge(
+                                                positionOneBased = idx + 1,
+                                                accentColor = resolvedAccent,
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            )
+                                        }
                                         if (hasPlaying) {
                                             MiniEqualizerIndicator(
                                                 isPlaying = isPlayingNow,
@@ -947,35 +1485,295 @@ fun MusicLibraryScreen(
                                             )
                                         }
                                     }
-                                } else {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(if (compact) 8.dp else 14.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        val avatarDp = if (compact) 58.dp else 86.dp
-                                        ArtworkThumbnail(
-                                            artUri = artist.artUri,
-                                            title = artist.name,
-                                            modifier = Modifier.size(avatarDp),
-                                            cornerRadius = avatarDp / 2,
-                                            targetSizeDp = avatarDp
-                                        )
-                                        Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
+                                }
+                            }
+                        }
+                    } else {
+                        val showArtistsCoverFlow = !searchOpen && featuredArtists.size > 1 && effects.effectiveCoverFlow
+                        val artistsHeaderCount = if (showArtistsCoverFlow) 1 else 0
+                        val artistsGridDragState = rememberLazyGridDragReorderState(
+                            gridState = artistsGridState,
+                            itemKeyPrefix = "art_grid_",
+                            headerCount = { artistsHeaderCount },
+                            dataCount = { draggableArtists.size },
+                            onMove = { from, to ->
+                                if (from in draggableArtists.indices && to in draggableArtists.indices && from != to) {
+                                    val mutable = draggableArtists.toMutableList()
+                                    val moved = mutable.removeAt(from)
+                                    mutable.add(to, moved)
+                                    draggableArtists = mutable
+                                    haptics.tick()
+                                }
+                            },
+                            onDragStopped = {
+                                val movedKeys = draggableArtists.map { it.name }
+                                val movedSet = movedKeys.toHashSet()
+                                val tail = artists.map { it.name }.filter { it !in movedSet }
+                                onSaveCustomOrder("artists", movedKeys + tail)
+                            }
+                        )
+
+                        LazyVerticalGrid(
+                            state = artistsGridState,
+                            columns = GridCells.Fixed(zoomArtistsCols),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 148.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (zoomArtistsCols >= 3) 8.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (zoomArtistsCols >= 3) 8.dp else 12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pinchZoomSurfaceTransform(pinchController, effects.pinchZoomEnabled)
+                                .lumaPinchToZoom(
+                                    enabled = effects.pinchZoomEnabled,
+                                    controller = pinchController,
+                                    sensitivity = effects.gestureSensitivity,
+                                    onZoomIn = {
+                                        if (zoomArtistsCols > 1) {
+                                            val next = zoomArtistsCols - 1
+                                            val anchor = artistsGridState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeArtistsZoom(next)
+                                            zoomFeedbackLabel = "$next ${if (next == 1) "columna" else "columnas"}"
+                                            scope.launch { artistsGridState.scrollToItem(anchor) }
+                                        }
+                                    },
+                                    onZoomOut = {
+                                        if (zoomArtistsCols < 4) {
+                                            val next = zoomArtistsCols + 1
+                                            val anchor = artistsGridState.firstVisibleItemIndex
+                                            haptics.tick()
+                                            onChangeArtistsZoom(next)
+                                            zoomFeedbackLabel = "$next columnas"
+                                            scope.launch { artistsGridState.scrollToItem(anchor) }
+                                        }
+                                    }
+                                )
+                        ) {
+                            if (showArtistsCoverFlow) {
+                                item(
+                                    key = "artists_coverflow_strip",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "artists_featured_strip"
+                                ) {
+                                    Column(modifier = Modifier.padding(bottom = 4.dp)) {
                                         Text(
-                                            text = artist.name,
-                                            color = if (hasPlaying) resolvedAccent else palette.textPrimary,
-                                            fontSize = if (compact) 12.sp else 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${artist.tracks.size} canciones",
+                                            text = "Artistas destacados",
                                             color = palette.textSecondary,
-                                            fontSize = if (compact) 10.sp else 12.sp
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(bottom = 2.dp)
                                         )
+                                        CoverFlowCarousel(
+                                            items = featuredArtists,
+                                            key = { _, a -> "art_cf_${a.name}" },
+                                            baseCardWidth = 142.dp,
+                                            onItemClick = { _, artist ->
+                                                if (!pinchController.isClickSuppressed()) {
+                                                    onPlayTracks(artist.tracks, 0)
+                                                }
+                                            },
+                                            contentType = "artist_featured"
+                                        ) { _, artist, isCentered, _, onCardClick ->
+                                            val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
+                                            LiquidGlassCard(
+                                                cornerRadius = 20.dp,
+                                                strong = isCentered || hasPlaying,
+                                                tier = if (isCentered) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                                enableBackdropBlur = false,
+                                                onClick = onCardClick,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .then(
+                                                        if (hasPlaying) {
+                                                            Modifier.border(
+                                                                BorderStroke(1.5.dp, resolvedAccent.copy(alpha = 0.78f)),
+                                                                RoundedCornerShape(20.dp)
+                                                            )
+                                                        } else Modifier
+                                                    )
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(12.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    ArtworkThumbnail(
+                                                        artUri = artist.artUri,
+                                                        title = artist.name,
+                                                        modifier = Modifier.size(86.dp),
+                                                        cornerRadius = 43.dp,
+                                                        targetSizeDp = 86.dp
+                                                    )
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    Text(
+                                                        text = artist.name,
+                                                        color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${artist.tracks.size} canciones",
+                                                        color = palette.textSecondary,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            gridItemsIndexed(
+                                items = draggableArtists,
+                                key = { _, it -> "art_grid_${it.name}" },
+                                contentType = { _, _ -> "artist_card" }
+                            ) { idx, artist ->
+                                val itemKey = "art_grid_${artist.name}"
+                                val isDragging = artistsGridDragState.isDragging(itemKey)
+                                val hasPlaying = artist.tracks.any { it.id == currentPlayingId }
+                                val compact = zoomArtistsCols >= 3
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDragging && effects.effectiveAnimations) 1.045f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                    label = "art_grid_drag"
+                                )
+
+                                LiquidGlassCard(
+                                    cornerRadius = if (compact) 16.dp else 20.dp,
+                                    strong = hasPlaying || isDragging,
+                                    tier = if (isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                                    enableBackdropBlur = false,
+                                    onClick = {
+                                        if (!pinchController.isClickSuppressed() && artistsGridDragState.draggingKey == null) {
+                                            haptics.tick()
+                                            onPlayTracks(artist.tracks, 0)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .then(
+                                            if (isDragging) Modifier
+                                            else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        )
+                                        .zIndex(if (isDragging) 18f else 0f)
+                                        .graphicsLayer {
+                                            translationX = artistsGridDragState.currentDisplacementXFor(itemKey)
+                                            translationY = artistsGridDragState.currentDisplacementYFor(itemKey)
+                                            scaleX = dragScale
+                                            scaleY = dragScale
+                                        }
+                                        .then(
+                                            if (hasPlaying || isDragging) {
+                                                Modifier.border(
+                                                    BorderStroke(
+                                                        if (isDragging) 1.6.dp else 1.4.dp,
+                                                        resolvedAccent.copy(alpha = if (isDragging) 0.9f else 0.75f)
+                                                    ),
+                                                    RoundedCornerShape(if (compact) 16.dp else 20.dp)
+                                                )
+                                            } else Modifier
+                                        )
+                                        .pointerInput(artistsGridDragState, itemKey) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    artistsGridDragState.startDrag(itemKey, idx)
+                                                    haptics.impact()
+                                                },
+                                                onDragEnd = { artistsGridDragState.endDrag() },
+                                                onDragCancel = { artistsGridDragState.endDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    artistsGridDragState.onDragBy(dragAmount.x, dragAmount.y)
+                                                }
+                                            )
+                                        }
+                                ) {
+                                    if (zoomArtistsCols == 1) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ArtworkThumbnail(
+                                                artUri = artist.artUri,
+                                                title = artist.name,
+                                                modifier = Modifier.size(62.dp),
+                                                cornerRadius = 31.dp,
+                                                targetSizeDp = 62.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = artist.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${artist.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                )
+                                            }
+                                            if (hasPlaying) {
+                                                MiniEqualizerIndicator(
+                                                    isPlaying = isPlayingNow,
+                                                    accentColor = resolvedAccent
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Box {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(if (compact) 8.dp else 14.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                val avatarDp = if (compact) 58.dp else 86.dp
+                                                ArtworkThumbnail(
+                                                    artUri = artist.artUri,
+                                                    title = artist.name,
+                                                    modifier = Modifier.size(avatarDp),
+                                                    cornerRadius = avatarDp / 2,
+                                                    targetSizeDp = avatarDp
+                                                )
+                                                Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
+                                                Text(
+                                                    text = artist.name,
+                                                    color = if (hasPlaying) resolvedAccent else palette.textPrimary,
+                                                    fontSize = if (compact) 12.sp else 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${artist.tracks.size} canciones",
+                                                    color = palette.textSecondary,
+                                                    fontSize = if (compact) 10.sp else 12.sp
+                                                )
+                                            }
+                                            if (isDragging) {
+                                                DragPositionBadge(
+                                                    positionOneBased = idx + 1,
+                                                    accentColor = resolvedAccent,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(8.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -983,6 +1781,13 @@ fun MusicLibraryScreen(
                     }
                 }
             }
+
+            PinchZoomOverlayBadge(
+                label = zoomFeedbackLabel,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+            )
         }
     }
 
@@ -1085,6 +1890,47 @@ fun MusicLibraryScreen(
 }
 
 @Composable
+private fun LibraryControlChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    LiquidGlassCard(
+        cornerRadius = 12.dp,
+        strong = active,
+        tier = LumaGlassTier.ROW,
+        enableBackdropBlur = false,
+        onClick = onClick,
+        modifier = if (active) {
+            Modifier.border(BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)), RoundedCornerShape(12.dp))
+        } else Modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) accentColor else palette.textSecondary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                color = if (active) accentColor else palette.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun EmptyMediaState(
     title: String,
     subtitle: String,
@@ -1134,10 +1980,13 @@ private fun EmptyMediaState(
 private fun TrackRow(
     modifier: Modifier = Modifier,
     index: Int,
+    positionBadgeNumber: Int? = null,
     track: AudioTrack,
     zoomLevel: Int,
     isCurrentTrack: Boolean,
     isActivelyPlaying: Boolean,
+    isWheelCentered: Boolean = false,
+    isDragging: Boolean = false,
     activeAccent: Color,
     isTempHighlighted: Boolean,
     isFavorite: Boolean,
@@ -1157,6 +2006,7 @@ private fun TrackRow(
 
     val highlightColor by animateColorAsState(
         targetValue = when {
+            isDragging -> activeAccent.copy(alpha = 0.24f)
             isTempHighlighted -> activeAccent.copy(alpha = 0.24f)
             isCurrentTrack -> activeAccent.copy(alpha = 0.14f)
             else -> Color.Transparent
@@ -1165,33 +2015,50 @@ private fun TrackRow(
         label = "track_row_bg"
     )
     val activeBorderColor by animateColorAsState(
-        targetValue = if (isCurrentTrack) activeAccent.copy(alpha = 0.72f) else Color.Transparent,
+        targetValue = when {
+            isDragging -> activeAccent.copy(alpha = 0.9f)
+            isCurrentTrack -> activeAccent.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        },
         animationSpec = tween(durationMillis = effects.duration(340)),
         label = "track_row_border"
     )
     val durationLabel = remember(track.durationMs) { formatDuration(track.durationMs) }
     val subtitleLabel = remember(track.artist, track.album) { "${track.artist} · ${track.album}" }
 
-    val artSize = when (zoomLevel) {
+    val targetArtSize = when (zoomLevel) {
         0 -> 38.dp
         2 -> 60.dp
         else -> 48.dp
     }
-    val rowVPad = when (zoomLevel) {
+    val targetRowVPad = when (zoomLevel) {
         0 -> 6.dp
         2 -> 11.dp
         else -> 8.dp
     }
+    val artSize by animateDpAsState(
+        targetValue = targetArtSize,
+        animationSpec = tween(durationMillis = effects.duration(220)),
+        label = "track_row_art_size"
+    )
+    val rowVPad by animateDpAsState(
+        targetValue = targetRowVPad,
+        animationSpec = tween(durationMillis = effects.duration(220)),
+        label = "track_row_vpad"
+    )
 
     LiquidGlassCard(
         modifier = modifier.then(
-            if (isCurrentTrack) {
-                Modifier.border(BorderStroke(1.3.dp, activeBorderColor), RoundedCornerShape(16.dp))
+            if (isCurrentTrack || isDragging) {
+                Modifier.border(
+                    BorderStroke(if (isDragging) 1.6.dp else 1.3.dp, activeBorderColor),
+                    RoundedCornerShape(16.dp)
+                )
             } else Modifier
         ),
         cornerRadius = 16.dp,
-        strong = isCurrentTrack || isTempHighlighted,
-        tier = LumaGlassTier.ROW,
+        strong = isCurrentTrack || isTempHighlighted || isWheelCentered || isDragging,
+        tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
         enableBackdropBlur = false,
         onClick = { onTrackClick(index, track) }
     ) {
@@ -1225,6 +2092,13 @@ private fun TrackRow(
                     fontSize = if (zoomLevel == 0) 11.sp else 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (positionBadgeNumber != null) {
+                DragPositionBadge(
+                    positionOneBased = positionBadgeNumber,
+                    accentColor = activeAccent,
+                    modifier = Modifier.padding(end = 6.dp)
                 )
             }
             if (isCurrentTrack) {
