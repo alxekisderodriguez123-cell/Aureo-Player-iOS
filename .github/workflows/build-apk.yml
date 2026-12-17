@@ -1,4 +1,3 @@
-
 name: Build Luma Player Android APK
 
 on:
@@ -15,6 +14,14 @@ jobs:
   build-apk:
     name: Compile Android APK
     runs-on: ubuntu-latest
+
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/luma-release.jks
+      LUMA_GOOGLE_WEB_CLIENT_ID: ${{ vars.LUMA_GOOGLE_WEB_CLIENT_ID }}
 
     steps:
       - name: Checkout repository
@@ -35,6 +42,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+
+      - name: Prepare permanent signing keystore
+        shell: bash
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            echo "Permanent signing keystore prepared."
+          else
+            echo "Keystore unavailable. Building without permanent signing."
+          fi
 
       - name: Verify Android SDK
         run: |
@@ -60,6 +77,6 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: LumaPlayer-release-unsigned-apk
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          name: LumaPlayer-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
