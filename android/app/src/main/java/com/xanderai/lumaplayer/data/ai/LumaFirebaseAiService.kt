@@ -71,6 +71,14 @@ class LumaFirebaseAiService(
         const val MAX_TOOL_ROUNDS = 8
         val CONFIGURED_THINKING_LEVEL = ThinkingLevel.LOW
 
+        fun thinkingLevelLabel(level: ThinkingLevel): String = when (level) {
+            ThinkingLevel.MINIMAL -> "MINIMAL"
+            ThinkingLevel.LOW -> "LOW"
+            ThinkingLevel.MEDIUM -> "MEDIUM"
+            ThinkingLevel.HIGH -> "HIGH"
+            else -> "ORDINAL_${level.ordinal}"
+        }
+
         val SECRET_KEY_REGEX = Regex("""AIza[0-9A-Za-z_-]{16,}""")
         val BEARER_REGEX = Regex("""Bearer\s+[A-Za-z0-9._-]+""", RegexOption.IGNORE_CASE)
         val QUERY_KEY_REGEX = Regex("""([?&]key=)[^&\s]+""", RegexOption.IGNORE_CASE)
@@ -203,7 +211,7 @@ class LumaFirebaseAiService(
                         val elapsed = SystemClock.elapsedRealtime() - startedAtMs
                         val diagnostic = LumaAiDiagnosticRecord(
                             modelId = modelId,
-                            thinkingLevel = CONFIGURED_THINKING_LEVEL.name,
+                            thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
                             buildType = BuildConfig.BUILD_TYPE,
                             appCheckStatus = if (appCheckInstalled) "INSTALLED" else (appCheckInstallError ?: "NOT_INSTALLED"),
                             exceptionType = "EmptyResponse",
@@ -400,7 +408,7 @@ class LumaFirebaseAiService(
 
         val diagnostic = LumaAiDiagnosticRecord(
             modelId = modelId,
-            thinkingLevel = CONFIGURED_THINKING_LEVEL.name,
+            thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
             buildType = BuildConfig.BUILD_TYPE,
             appCheckStatus = appCheckStatus,
             exceptionType = throwable::class.java.name,

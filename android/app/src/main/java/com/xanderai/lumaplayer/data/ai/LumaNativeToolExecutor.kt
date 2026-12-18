@@ -974,7 +974,7 @@ class LumaNativeToolExecutor(
                     val optional = props.keys.filter { it !in req }
                     Schema.obj(
                         properties = props,
-                        optionalParameters = optional,
+                        optionalProperties = optional,
                         description = desc
                     )
                 }
