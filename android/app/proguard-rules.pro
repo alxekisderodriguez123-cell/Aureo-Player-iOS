@@ -25,3 +25,8 @@
 }
 -keep class com.xanderai.lumaplayer.ui.screens.YouTubeIFrameJsBridge { *; }
 
+# Keep Firebase AI Logic & App Check serialization and model classes
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.xanderai.lumaplayer.data.ai.** { *; }
+-dontwarn com.google.firebase.**

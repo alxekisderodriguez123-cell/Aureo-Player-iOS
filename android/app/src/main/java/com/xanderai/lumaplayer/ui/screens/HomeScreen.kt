@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Explore
@@ -122,6 +123,7 @@ fun HomeScreen(
     onNavigateEqualizer: () -> Unit,
     onNavigateSettings: () -> Unit,
     onNavigateYouTube: () -> Unit = {},
+    onNavigateLumaAi: () -> Unit = {},
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
@@ -157,7 +159,7 @@ fun HomeScreen(
     }
 
     val showPartialBanner = !permissionState.hasAllAccess && permissionState.promptCompleted
-    val homeHeaderCount = 7 +
+    val homeHeaderCount = 8 +
         (if (showPartialBanner) 1 else 0) +
         (if (featuredAlbums.isNotEmpty()) 1 else 0) +
         (if (recentVideos.isNotEmpty()) 1 else 0)
@@ -207,6 +209,16 @@ fun HomeScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        haptics.tick()
+                        onNavigateLumaAi()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Luma AI",
+                            tint = palette.accentSecondary
+                        )
+                    }
                     IconButton(onClick = {
                         haptics.tick()
                         onNavigateYouTube()
@@ -290,6 +302,7 @@ fun HomeScreen(
         item(key = "home_shortcuts", contentType = "shortcuts") {
             val shortcuts = remember(playbackState.queue.size, favoriteCount) {
                 listOf(
+                    Triple("Luma AI", Icons.Rounded.AutoAwesome, onNavigateLumaAi),
                     Triple("YouTube", Icons.Rounded.PlayCircle, onNavigateYouTube),
                     Triple("Cola (${playbackState.queue.size})", Icons.Rounded.QueueMusic, onNavigateQueue),
                     Triple("Ecualizador", Icons.Rounded.Equalizer, onNavigateEqualizer),
@@ -449,6 +462,67 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Luma AI Assistant Entry Card
+        item(key = "home_luma_ai_card", contentType = "luma_ai_entry") {
+            LiquidGlassCard(
+                tier = LumaGlassTier.ROW,
+                onClick = {
+                    haptics.tick()
+                    onNavigateLumaAi()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(palette.accentPrimary, palette.accentSecondary)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Luma AI",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Luma AI",
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Conversa con tu asistente o diseña ideas musicales",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Abrir Luma AI",
+                        tint = palette.textMuted
+                    )
                 }
             }
         }

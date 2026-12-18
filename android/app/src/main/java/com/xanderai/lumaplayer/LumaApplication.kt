@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.xanderai.lumaplayer.data.ai.LumaAiRepository
 import com.xanderai.lumaplayer.data.backup.LumaBackupManager
 import com.xanderai.lumaplayer.data.local.LumaDatabase
 import com.xanderai.lumaplayer.data.preferences.LumaPreferences
@@ -47,6 +48,8 @@ class LumaApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var youTubeRepository: YouTubeRepository
         private set
+    lateinit var lumaAiRepository: LumaAiRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -62,6 +65,8 @@ class LumaApplication : Application(), ImageLoaderFactory {
         youTubeAccountManager = StandaloneYouTubeAccountManager()
         youTubeApiService = YouTubeApiService(this)
         youTubeRepository = YouTubeRepository(youTubeApiService, youTubeAccountManager)
+        lumaAiRepository = LumaAiRepository(this)
+        lumaAiRepository.initialize()
     }
 
     override fun newImageLoader(): ImageLoader {

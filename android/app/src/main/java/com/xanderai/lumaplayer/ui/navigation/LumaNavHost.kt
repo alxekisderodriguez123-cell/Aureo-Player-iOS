@@ -90,6 +90,7 @@ import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.screens.EqualizerScreen
 import com.xanderai.lumaplayer.ui.screens.ExpandedPlayerScreen
 import com.xanderai.lumaplayer.ui.screens.HomeScreen
+import com.xanderai.lumaplayer.ui.screens.LumaAiScreen
 import com.xanderai.lumaplayer.ui.screens.MusicLibraryScreen
 import com.xanderai.lumaplayer.ui.screens.PlaylistsScreen
 import com.xanderai.lumaplayer.ui.screens.QueueScreen
@@ -625,6 +626,11 @@ fun LumaNavHost(
                                 onNavigateEqualizer = { navController.navigate("equalizer") },
                                 onNavigateSettings = { selectMainTab(BottomNavTab.SETTINGS) },
                                 onNavigateYouTube = { openYouTubeSearch(null) },
+                                onNavigateLumaAi = {
+                                    navController.navigate("luma_ai") {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenPlayer = {
                                     if (playbackState.currentKind == MediaKind.VIDEO && !playbackState.videoMinimizedToAudio) {
                                         navController.navigate("video_player")
@@ -1171,6 +1177,13 @@ fun LumaNavHost(
                         YouTubePlayerScreen(
                             videoId = videoId,
                             videoItem = selectedVideo,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable("luma_ai") {
+                        LumaAiScreen(
+                            repository = app.lumaAiRepository,
                             onBack = { navController.popBackStack() }
                         )
                     }
