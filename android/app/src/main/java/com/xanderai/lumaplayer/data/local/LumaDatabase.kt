@@ -336,7 +336,10 @@ data class AiMessageEntity(
     val isError: Boolean,
     val modelId: String?,
     val toolSummaries: String? = null,
-    val orderIndex: Int
+    val orderIndex: Int,
+    val attachmentPath: String? = null,
+    val attachmentMimeType: String? = null,
+    val generatedImagePath: String? = null
 )
 
 @Entity(tableName = "ai_plugin_states")
@@ -436,7 +439,7 @@ interface AiPluginDao {
         AiMessageEntity::class,
         AiPluginStateEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -577,6 +580,14 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN attachmentPath TEXT")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN attachmentMimeType TEXT")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN generatedImagePath TEXT")
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -584,7 +595,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_player.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -1,5 +1,7 @@
 package com.xanderai.lumaplayer.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -44,20 +46,28 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +79,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,7 +98,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
@@ -97,11 +111,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xanderai.lumaplayer.BuildConfig
+import com.xanderai.lumaplayer.data.ai.LumaAiAttachmentKind
 import com.xanderai.lumaplayer.data.ai.LumaAiConstants
 import com.xanderai.lumaplayer.data.ai.LumaAiConversation
 import com.xanderai.lumaplayer.data.ai.LumaAiDiagnosticRecord
 import com.xanderai.lumaplayer.data.ai.LumaAiMessage
+import com.xanderai.lumaplayer.data.ai.LumaAiModelCatalog
+import com.xanderai.lumaplayer.data.ai.LumaAiModelRole
+import com.xanderai.lumaplayer.data.ai.LumaAiModelSpec
 import com.xanderai.lumaplayer.data.ai.LumaAiRepository
 import com.xanderai.lumaplayer.data.ai.LumaAiRole
 import com.xanderai.lumaplayer.data.ai.LumaAppCheckInstaller
@@ -116,6 +136,7 @@ import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -152,9 +173,18 @@ fun LumaAiScreen(
 
     var showChatsSheet by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showModelSelectorSheet by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            repository.attachMediaFromUri(pickedUri)
+        }
+    }
 
     val connectedPluginsCount = remember(uiState.plugins) {
         uiState.plugins.count { it.isConnected && it.isEnabled }
@@ -199,7 +229,7 @@ fun LumaAiScreen(
     }
 
     val sendAction: () -> Unit = {
-        if (uiState.inputDraft.isNotBlank() && !uiState.isGenerating) {
+        if ((uiState.inputDraft.isNotBlank() || uiState.pendingAttachment != null) && !uiState.isGenerating) {
             haptics.tick()
             focusManager.clearFocus()
             keyboardController?.hide()
@@ -356,6 +386,90 @@ fun LumaAiScreen(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(palette.danger)
+                    )
+                }
+            }
+        }
+
+        // Active Model & Multimodel Architecture Selector Bar
+        LiquidGlassCard(
+            tier = LumaGlassTier.ROW,
+            cornerRadius = 14.dp,
+            enableBackdropBlur = false,
+            onClick = {
+                haptics.tick()
+                showModelSelectorSheet = true
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accentSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = uiState.activeModelSpec.displayName,
+                        color = palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append("Tools + Streaming")
+                            if (uiState.imageSpecialistEnabled) {
+                                append(" · Imagen: Nano Banana 3")
+                            }
+                        },
+                        color = palette.textMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (uiState.activeModelSpec.billingRequired) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accentPrimary.copy(alpha = 0.20f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Blaze",
+                            color = palette.accentSecondary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Modelos",
+                        color = palette.accentSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Seleccionar modelo",
+                        tint = palette.accentSecondary,
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -599,7 +713,96 @@ fun LumaAiScreen(
             }
         }
 
-        // Bottom Input Composer (Send or Stop Generation)
+        // Pending Multimodal Attachment Preview (Image / Audio / Video)
+        AnimatedVisibility(visible = uiState.pendingAttachment != null) {
+            val att = uiState.pendingAttachment
+            if (att != null) {
+                val context = LocalContext.current
+                LiquidGlassCard(
+                    tier = LumaGlassTier.ROW,
+                    cornerRadius = 16.dp,
+                    enableBackdropBlur = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (att.kind == LumaAiAttachmentKind.IMAGE) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(File(att.localPath))
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = att.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.accentPrimary.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (att.kind) {
+                                        LumaAiAttachmentKind.AUDIO -> Icons.Rounded.Audiotrack
+                                        LumaAiAttachmentKind.VIDEO -> Icons.Rounded.Videocam
+                                        LumaAiAttachmentKind.IMAGE -> Icons.Rounded.Image
+                                    },
+                                    contentDescription = null,
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = att.displayName,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${att.kind.label} · ${(att.sizeBytes / 1024L).coerceAtLeast(1L)} KB · Se analizará con ${uiState.activeModelSpec.displayName}",
+                                color = palette.textMuted,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                repository.clearPendingAttachment()
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Quitar adjunto",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Input Composer (Attach Media + Send or Stop Generation)
         LiquidGlassCard(
             tier = LumaGlassTier.DOCK,
             cornerRadius = 24.dp,
@@ -612,16 +815,34 @@ fun LumaAiScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(
+                    enabled = !uiState.isGenerating,
+                    onClick = {
+                        haptics.tick()
+                        mediaPickerLauncher.launch(arrayOf("image/*", "audio/*", "video/*"))
+                    },
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AttachFile,
+                        contentDescription = "Adjuntar imagen, audio o vídeo",
+                        tint = if (uiState.isGenerating) palette.textMuted else palette.accentSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
                 OutlinedTextField(
                     value = uiState.inputDraft,
                     onValueChange = { repository.updateInputDraft(it) },
                     placeholder = {
                         Text(
-                            text = if (uiState.isGenerating) "Luma está respondiendo…" else "Escribe a Luma AI…",
+                            text = if (uiState.isGenerating) "Luma está respondiendo…" else "Escribe o adjunta a Luma AI…",
                             color = palette.textMuted,
                             fontSize = 14.sp
                         )
@@ -663,7 +884,7 @@ fun LumaAiScreen(
                         )
                     }
                 } else {
-                    val canSend = uiState.inputDraft.isNotBlank()
+                    val canSend = uiState.inputDraft.isNotBlank() || uiState.pendingAttachment != null
                     Box(
                         modifier = Modifier
                             .padding(bottom = 4.dp)
@@ -844,6 +1065,22 @@ fun LumaAiScreen(
             onRefreshAppCheck = { repository.refreshAppCheckStatus() },
             onClearHistory = { repository.clearDiagnosticLogs() },
             onBuildReport = { repository.buildDiagnosticReport() }
+        )
+    }
+
+    if (showModelSelectorSheet) {
+        LumaAiModelSelectorSheet(
+            activeModelId = uiState.activeModelId,
+            imageSpecialistEnabled = uiState.imageSpecialistEnabled,
+            onSelectPrimaryModel = { selectedId ->
+                haptics.tick()
+                repository.selectPrimaryModel(selectedId)
+            },
+            onToggleImageSpecialist = { enabled ->
+                haptics.tick()
+                repository.setImageSpecialistEnabled(enabled)
+            },
+            onDismiss = { showModelSelectorSheet = false }
         )
     }
 
@@ -1050,7 +1287,54 @@ private fun LumaAiMessageBubble(
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
+                val context = LocalContext.current
                 Column(horizontalAlignment = Alignment.End) {
+                    val attPath = message.attachmentPath
+                    if (!attPath.isNullOrBlank()) {
+                        val attFile = remember(attPath) { File(attPath) }
+                        if (message.attachmentMimeType?.startsWith("image/") == true && attFile.exists()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(attFile)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "Imagen adjunta",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.20f))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        message.attachmentMimeType?.startsWith("audio/") == true -> Icons.Rounded.Audiotrack
+                                        message.attachmentMimeType?.startsWith("video/") == true -> Icons.Rounded.Videocam
+                                        else -> Icons.Rounded.AttachFile
+                                    },
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Adjunto (${message.attachmentMimeType ?: "multimedia"})",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
                     Text(
                         text = message.text,
                         color = if (palette.isDark) palette.textPrimary else Color.White,
@@ -1066,6 +1350,7 @@ private fun LumaAiMessageBubble(
                 }
             }
         } else {
+            val context = LocalContext.current
             LiquidGlassCard(
                 cornerRadius = 20.dp,
                 tier = LumaGlassTier.CARD,
@@ -1109,6 +1394,19 @@ private fun LumaAiMessageBubble(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (!message.isError && !message.isStreaming && !message.modelId.isNullOrBlank()) {
+                            val shortModel = remember(message.modelId) {
+                                LumaAiModelCatalog.findById(message.modelId)?.displayName ?: message.modelId
+                            }
+                            Text(
+                                text = "· $shortModel",
+                                color = palette.textMuted,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
                             text = timeText,
@@ -1141,6 +1439,38 @@ private fun LumaAiMessageBubble(
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    val genImgPath = message.generatedImagePath
+                    if (!genImgPath.isNullOrBlank()) {
+                        val genFile = remember(genImgPath) { File(genImgPath) }
+                        if (genFile.exists()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(genFile)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = "Imagen generada con Nano Banana 3",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(220.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            BorderStroke(1.dp, palette.accentSecondary.copy(alpha = 0.45f)),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                )
+                                Text(
+                                    text = "Generado con Gemini Nano Banana 3",
+                                    color = palette.textMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -1615,5 +1945,396 @@ private fun LumaAiGeneratingBubble(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun LumaAiModelSelectorSheet(
+    activeModelId: String,
+    imageSpecialistEnabled: Boolean,
+    onSelectPrimaryModel: (String) -> Unit,
+    onToggleImageSpecialist: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val selectableModels = remember { LumaAiModelCatalog.selectablePrimaryModels }
+    val nonPrimaryModels = remember { LumaAiModelCatalog.nonPrimaryModels }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.backgroundMid
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Modelos y Arquitectura Luma AI",
+                        color = palette.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Matriz verificada con Firebase AI Logic y Gemini API",
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cerrar", color = palette.accentSecondary, fontSize = 12.sp)
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(460.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Arquitectura multimodelo: Comprensión vs Generación
+                item(key = "multimodel_architecture_card") {
+                    LiquidGlassCard(
+                        tier = LumaGlassTier.CARD,
+                        cornerRadius = 18.dp,
+                        enableBackdropBlur = false,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Arquitectura Multimodelo",
+                                        color = palette.accentSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "El modelo principal conversa, analiza imágenes/audio/vídeo adjuntos y ejecuta LumaNativeToolExecutor y plugins. La generación de imágenes se delega a un motor especializado.",
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.glassSurface.copy(alpha = 0.45f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Especialista de imagen (Nano Banana 3)",
+                                        color = palette.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Herramienta creative_generate_image · Requiere plan Blaze en Firebase",
+                                        color = palette.textMuted,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = imageSpecialistEnabled,
+                                    onCheckedChange = onToggleImageSpecialist,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = palette.accentPrimary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sección 1: Modelos principales seleccionables
+                item(key = "header_selectable_primary") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Asistentes principales compatibles (${selectableModels.size})",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Cumplen conversación, Function Calling con Luma, multi-turno y streaming.",
+                            color = palette.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                items(
+                    items = selectableModels,
+                    key = { "primary_${it.id}" }
+                ) { spec ->
+                    ModelCompatibilityCard(
+                        spec = spec,
+                        isSelected = spec.id == activeModelId,
+                        onSelect = { onSelectPrimaryModel(spec.id) }
+                    )
+                }
+
+                // Sección 2: Modelos no seleccionables como principal
+                item(key = "header_non_primary") {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Especializados o no compatibles como principal (${nonPrimaryModels.size})",
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Visibles en la matriz de compatibilidad, bloqueados como asistente principal.",
+                            color = palette.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                items(
+                    items = nonPrimaryModels,
+                    key = { "non_primary_${it.id}" }
+                ) { spec ->
+                    ModelCompatibilityCard(
+                        spec = spec,
+                        isSelected = false,
+                        onSelect = null
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelCompatibilityCard(
+    spec: LumaAiModelSpec,
+    isSelected: Boolean,
+    onSelect: (() -> Unit)?
+) {
+    val palette = LocalLumaPalette.current
+    val selectable = spec.isSelectableAsPrimary && onSelect != null
+
+    LiquidGlassCard(
+        tier = if (isSelected) LumaGlassTier.CARD else LumaGlassTier.ROW,
+        cornerRadius = 16.dp,
+        strong = isSelected,
+        enableBackdropBlur = false,
+        onClick = if (selectable) onSelect else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                when {
+                    isSelected -> Modifier.border(
+                        BorderStroke(1.2.dp, palette.accentSecondary.copy(alpha = 0.85f)),
+                        RoundedCornerShape(16.dp)
+                    )
+                    !selectable -> Modifier.border(
+                        BorderStroke(0.8.dp, palette.textMuted.copy(alpha = 0.25f)),
+                        RoundedCornerShape(16.dp)
+                    )
+                    else -> Modifier
+                }
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = when {
+                        isSelected -> Icons.Rounded.CheckCircle
+                        selectable -> Icons.Rounded.AutoAwesome
+                        spec.role == LumaAiModelRole.IMAGE_SPECIALIST -> Icons.Rounded.Image
+                        else -> Icons.Rounded.Lock
+                    },
+                    contentDescription = null,
+                    tint = when {
+                        isSelected -> palette.accentSecondary
+                        selectable -> palette.textSecondary
+                        else -> palette.textMuted
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = spec.displayName,
+                        color = if (selectable) palette.textPrimary else palette.textSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${spec.id} · ${spec.tierLabel}",
+                        color = palette.textMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            if (spec.billingRequired) {
+                                palette.danger.copy(alpha = 0.16f)
+                            } else {
+                                palette.accentPrimary.copy(alpha = 0.18f)
+                            }
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (spec.billingRequired) "Blaze / Pago" else "Nivel gratuito",
+                        color = if (spec.billingRequired) palette.danger else palette.accentSecondary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Text(
+                text = spec.summary,
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+
+            // Matriz de capacidades verificadas
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                CapabilityBadge("Conversación", spec.supportsConversation)
+                CapabilityBadge("Function Calling", spec.supportsFunctionCalling)
+                CapabilityBadge("Multi-turno", spec.supportsMultiTurnTools)
+                CapabilityBadge("Streaming", spec.supportsStreaming)
+                CapabilityBadge("Imagen IN", spec.supportsImageInput)
+                CapabilityBadge("Audio IN", spec.supportsAudioInput)
+                CapabilityBadge("Vídeo IN", spec.supportsVideoInput)
+                CapabilityBadge("Genera imagen", spec.supportsImageGeneration)
+            }
+
+            Text(
+                text = spec.billingNote,
+                color = palette.textMuted,
+                fontSize = 10.sp
+            )
+
+            spec.blockedPrimaryReason?.let { reason ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.danger.copy(alpha = 0.12f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = null,
+                        tint = palette.danger,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Bloqueado como principal: $reason",
+                        color = palette.textPrimary,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+
+            if (spec.knownLimitations.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    spec.knownLimitations.forEach { limit ->
+                        Text(
+                            text = "• $limit",
+                            color = palette.textMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapabilityBadge(
+    label: String,
+    supported: Boolean
+) {
+    val palette = LocalLumaPalette.current
+    val bg = if (supported) {
+        palette.accentPrimary.copy(alpha = 0.18f)
+    } else {
+        palette.glassSurface.copy(alpha = 0.35f)
+    }
+    val borderColor = if (supported) {
+        palette.accentSecondary.copy(alpha = 0.40f)
+    } else {
+        palette.textMuted.copy(alpha = 0.22f)
+    }
+    val textColor = if (supported) palette.accentSecondary else palette.textMuted
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .border(BorderStroke(0.7.dp, borderColor), RoundedCornerShape(7.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = "${if (supported) "✓" else "✕"} $label",
+            color = textColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

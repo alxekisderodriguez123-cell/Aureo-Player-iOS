@@ -1,6 +1,8 @@
 package com.xanderai.lumaplayer.data.ai
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Log
 import com.google.firebase.Firebase
@@ -17,11 +19,14 @@ import com.google.firebase.ai.type.FunctionCallPart
 import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.InlineDataPart
 import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.PromptBlockedException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestOptions
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ServiceDisabledException
@@ -42,9 +47,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
@@ -57,7 +65,8 @@ sealed interface LumaAiGenerationResult {
         val toolSummaries: List<String> = emptyList(),
         val pendingTrackDeletion: PendingTrackDeletionConfirmation? = null,
         val pendingPluginConfirmation: PendingPluginActionConfirmation? = null,
-        val playableAudios: List<LumaPlayableExternalAudio> = emptyList()
+        val playableAudios: List<LumaPlayableExternalAudio> = emptyList(),
+        val generatedImagePath: String? = null
     ) : LumaAiGenerationResult
 
     data class Failure(
@@ -70,7 +79,7 @@ sealed interface LumaAiGenerationResult {
 class LumaFirebaseAiService(
     private val context: Context,
     private val toolExecutor: LumaNativeToolExecutor? = null,
-    val modelId: String = LumaAiConstants.DEFAULT_MODEL_ID
+    initialModelId: String = LumaAiConstants.DEFAULT_MODEL_ID
 ) {
     private data class CachedChatSession(
         val modelKey: String,
@@ -81,10 +90,12 @@ class LumaFirebaseAiService(
     private companion object {
         const val TAG = "LumaAI"
         const val STREAM_REQUEST_TIMEOUT_MS = 120_000L
+        const val IMAGE_GENERATION_TIMEOUT_MS = 90_000L
         const val CONNECTION_TEST_TIMEOUT_MS = 30_000L
         const val APP_CHECK_PROBE_TIMEOUT_MS = 4_000L
         const val MAX_TOOL_ROUNDS = 8
         const val MAX_HISTORY_MESSAGES = 24
+        const val MAX_INLINE_ATTACHMENT_BYTES = 8 * 1024 * 1024L
         val CONFIGURED_THINKING_LEVEL = ThinkingLevel.LOW
 
         fun thinkingLevelLabel(level: ThinkingLevel): String = when (level) {
@@ -116,8 +127,21 @@ class LumaFirebaseAiService(
             "letra", "track", "play", "pause", "skip", "queue", "song", "songs",
             "library", "video", "vídeo", "cuántas", "cuantas", "qué tengo",
             "que tengo", "busca", "buscar", "encuentra", "muestra", "dime qué",
-            "dime que", "escuchar", "abre "
+            "dime que", "escuchar", "abre ",
+            "imagen", "imágenes", "imagenes", "ilustraci", "portada", "carátula",
+            "caratula", "dibuja", "dibujar", "diseña", "disena", "cover", "logo",
+            "fondo", "arte"
         )
+    }
+
+    @Volatile
+    var modelId: String = LumaAiModelCatalog.resolveSelectablePrimary(initialModelId).id
+        private set
+
+    init {
+        toolExecutor?.specialistImageGenerator = { prompt, styleNotes ->
+            generateSpecialistImage(prompt, styleNotes)
+        }
     }
 
     private val initLock = Any()
@@ -187,6 +211,18 @@ class LumaFirebaseAiService(
         }
     }
 
+    fun currentModelSpec(): LumaAiModelSpec = LumaAiModelCatalog.resolveSelectablePrimary(modelId)
+
+    fun setPrimaryModel(candidateModelId: String): LumaAiModelSpec {
+        val resolved = LumaAiModelCatalog.resolveSelectablePrimary(candidateModelId)
+        if (resolved.id != modelId) {
+            modelId = resolved.id
+            clearAllCachedSessions()
+            Log.i(TAG, "Primary Luma AI model switched to ${resolved.id}")
+        }
+        return resolved
+    }
+
     fun invalidateConversationSession(conversationId: String) {
         if (conversationId.isNotBlank()) {
             chatSessions.remove(conversationId)
@@ -198,6 +234,7 @@ class LumaFirebaseAiService(
         synchronized(modelCacheLock) {
             cachedToolModelEntry = null
             cachedLiteModel = null
+            cachedDiagnosticModel = null
         }
     }
 
@@ -327,19 +364,43 @@ class LumaFirebaseAiService(
         conversationId: String,
         priorMessages: List<LumaAiMessage>,
         userText: String,
+        attachment: LumaAiAttachment? = null,
+        imageSpecialistEnabled: Boolean = true,
         onStatusUpdate: (String) -> Unit = {},
         onPartialText: (accumulatedText: String, firstTokenMs: Long?) -> Unit = { _, _ -> }
     ): LumaAiGenerationResult {
-        val cleanPrompt = userText.trim()
-        if (cleanPrompt.isEmpty()) {
-            return LumaAiGenerationResult.Failure("Escribe un mensaje para enviarlo a Luma AI.")
+        val rawPrompt = userText.trim()
+        if (rawPrompt.isEmpty() && attachment == null) {
+            return LumaAiGenerationResult.Failure("Escribe un mensaje o adjunta un archivo para enviarlo a Luma AI.")
+        }
+        val cleanPrompt = rawPrompt.ifEmpty {
+            when (attachment?.kind) {
+                LumaAiAttachmentKind.IMAGE -> "Analiza esta imagen y dime qué ves o cómo se relaciona con Luma Player."
+                LumaAiAttachmentKind.AUDIO -> "Escucha este audio y descríbeme su estilo, ritmo, tono o contenido."
+                LumaAiAttachmentKind.VIDEO -> "Analiza este vídeo y dime qué contiene."
+                null -> ""
+            }
+        }
+
+        val activeSpec = currentModelSpec()
+        if (attachment != null) {
+            val modalitySupported = when (attachment.kind) {
+                LumaAiAttachmentKind.IMAGE -> activeSpec.supportsImageInput
+                LumaAiAttachmentKind.AUDIO -> activeSpec.supportsAudioInput
+                LumaAiAttachmentKind.VIDEO -> activeSpec.supportsVideoInput
+            }
+            if (!modalitySupported) {
+                return LumaAiGenerationResult.Failure(
+                    userMessage = "El modelo ${activeSpec.displayName} no admite entradas de tipo ${attachment.kind.label}. Cambia a un modelo multimodal en el selector."
+                )
+            }
         }
 
         if (!ensureInitialized()) {
             val diag = LumaAiDiagnosticRecord(
                 operation = "CHAT_STREAM",
                 succeeded = false,
-                modelId = modelId,
+                modelId = activeSpec.id,
                 thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
                 buildType = BuildConfig.BUILD_TYPE,
                 appCheckProvider = LumaAppCheckInstaller.providerName,
@@ -362,9 +423,27 @@ class LumaFirebaseAiService(
                 var firstTokenMs: Long? = null
                 try {
                     coroutineContext.ensureActive()
-                    onStatusUpdate("Luma está pensando")
+                    onStatusUpdate(
+                        if (attachment != null) "Analizando ${attachment.kind.label.lowercase()}"
+                        else "Luma está pensando"
+                    )
 
-                    val snapshot = toolExecutor?.buildToolEnvironment()
+                    val attachmentBytes: ByteArray? = if (attachment != null) {
+                        val file = File(attachment.localPath)
+                        if (!file.exists() || !file.isFile) {
+                            return@withContext LumaAiGenerationResult.Failure(
+                                userMessage = "No se pudo leer el archivo adjunto «${attachment.displayName}»."
+                            )
+                        }
+                        if (file.length() > MAX_INLINE_ATTACHMENT_BYTES) {
+                            return@withContext LumaAiGenerationResult.Failure(
+                                userMessage = "El archivo adjunto supera el límite de 8 MB para envío directo."
+                            )
+                        }
+                        file.readBytes()
+                    } else null
+
+                    val snapshot = toolExecutor?.buildToolEnvironment(imageSpecialistEnabled = imageSpecialistEnabled)
                     val attachTools = shouldAttachToolsForPrompt(
                         prompt = cleanPrompt,
                         priorMessages = priorMessages,
@@ -372,14 +451,14 @@ class LumaFirebaseAiService(
                     )
 
                     val (modelKey, model) = if (attachTools && snapshot != null) {
-                        "tools:${snapshot.signature}" to getOrBuildToolModel(snapshot)
+                        "${activeSpec.id}:tools:${snapshot.signature}" to getOrBuildToolModel(activeSpec, snapshot)
                     } else {
-                        "lite" to getOrBuildLiteModel()
+                        "${activeSpec.id}:lite" to getOrBuildLiteModel(activeSpec)
                     }
 
                     if (model == null) {
                         return@withContext LumaAiGenerationResult.Failure(
-                            userMessage = "No se pudo inicializar el modelo de Gemini en Firebase AI Logic.",
+                            userMessage = "No se pudo inicializar el modelo ${activeSpec.displayName} en Firebase AI Logic.",
                             isConfigurationIssue = true
                         )
                     }
@@ -397,10 +476,22 @@ class LumaFirebaseAiService(
                     val playableAudios = mutableListOf<LumaPlayableExternalAudio>()
                     var pendingDeletion: PendingTrackDeletionConfirmation? = null
                     var pendingPluginConfirm: PendingPluginActionConfirmation? = null
+                    var generatedImagePath: String? = null
 
                     coroutineContext.ensureActive()
+                    val initialStream = if (attachment != null && attachmentBytes != null) {
+                        chat.sendMessageStream(
+                            content(role = "user") {
+                                part(InlineDataPart(attachmentBytes, attachment.mimeType))
+                                text(cleanPrompt)
+                            }
+                        )
+                    } else {
+                        chat.sendMessageStream(cleanPrompt)
+                    }
+
                     val initialCalls = collectStreamTurn(
-                        flow = chat.sendMessageStream(cleanPrompt),
+                        flow = initialStream,
                         startedAtMs = startedAtMs,
                         accumulatedText = accumulatedText,
                         onFirstToken = { ttft -> firstTokenMs = ttft },
@@ -433,6 +524,9 @@ class LumaFirebaseAiService(
                             if (outcome.playableAudios.isNotEmpty()) {
                                 playableAudios += outcome.playableAudios
                             }
+                            if (!outcome.generatedImagePath.isNullOrBlank()) {
+                                generatedImagePath = outcome.generatedImagePath
+                            }
                         }
 
                         onStatusUpdate("Luma está redactando la respuesta")
@@ -457,12 +551,12 @@ class LumaFirebaseAiService(
 
                     val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
                     val reply = accumulatedText.toString().trim()
-                    if (reply.isEmpty()) {
+                    if (reply.isEmpty() && generatedImagePath == null) {
                         chatSessions.remove(conversationId)
                         val diagnostic = LumaAiDiagnosticRecord(
                             operation = "CHAT_STREAM",
                             succeeded = false,
-                            modelId = modelId,
+                            modelId = activeSpec.id,
                             thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
                             buildType = BuildConfig.BUILD_TYPE,
                             appCheckProvider = LumaAppCheckInstaller.providerName,
@@ -481,6 +575,9 @@ class LumaFirebaseAiService(
                             diagnostic = diagnostic
                         )
                     } else {
+                        val finalReply = reply.ifEmpty {
+                            "Aquí tienes la imagen generada con Gemini Nano Banana 3."
+                        }
                         chatSessions[conversationId] = CachedChatSession(
                             modelKey = modelKey,
                             syncedRelevantCount = relevantHistory.size + 2,
@@ -488,17 +585,18 @@ class LumaFirebaseAiService(
                         )
                         Log.i(
                             TAG,
-                            "LumaAI stream success | model=$modelId | tools=$attachTools | firstTokenMs=${firstTokenMs ?: -1} | totalMs=$elapsedMs"
+                            "LumaAI stream success | model=${activeSpec.id} | tools=$attachTools | imageGen=${generatedImagePath != null} | firstTokenMs=${firstTokenMs ?: -1} | totalMs=$elapsedMs"
                         )
                         LumaAiGenerationResult.Success(
-                            replyText = reply,
-                            modelId = modelId,
+                            replyText = finalReply,
+                            modelId = activeSpec.id,
                             elapsedMs = elapsedMs,
                             firstTokenMs = firstTokenMs,
                             toolSummaries = toolSummaries.distinct(),
                             pendingTrackDeletion = pendingDeletion,
                             pendingPluginConfirmation = pendingPluginConfirm,
-                            playableAudios = playableAudios.distinctBy { it.audioUrl }
+                            playableAudios = playableAudios.distinctBy { it.audioUrl },
+                            generatedImagePath = generatedImagePath
                         )
                     }
                 } catch (c: CancellationException) {
@@ -537,8 +635,9 @@ class LumaFirebaseAiService(
                 val startedAtMs = SystemClock.elapsedRealtime()
                 var firstTokenMs: Long? = null
                 try {
-                    val snapshot = toolExecutor?.buildToolEnvironment()
-                    val model = if (snapshot != null) getOrBuildToolModel(snapshot) else getOrBuildLiteModel()
+                    val activeSpec = currentModelSpec()
+                    val snapshot = toolExecutor?.buildToolEnvironment(imageSpecialistEnabled = true)
+                    val model = if (snapshot != null) getOrBuildToolModel(activeSpec, snapshot) else getOrBuildLiteModel(activeSpec)
                     if (model == null) {
                         return@withContext LumaAiGenerationResult.Failure(
                             userMessage = "No se pudo inicializar Gemini para procesar la respuesta del plugin.",
@@ -570,7 +669,7 @@ class LumaFirebaseAiService(
                     chatSessions.remove(conversationId)
                     LumaAiGenerationResult.Success(
                         replyText = text,
-                        modelId = modelId,
+                        modelId = activeSpec.id,
                         elapsedMs = elapsedMs,
                         firstTokenMs = firstTokenMs,
                         toolSummaries = listOfNotNull(outcome.summaryLabel),
@@ -590,6 +689,104 @@ class LumaFirebaseAiService(
                         isConfigurationIssue = isLikelyConfigurationError(t)
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun generateSpecialistImage(
+        prompt: String,
+        styleNotes: String?
+    ): LumaGeneratedImageResult {
+        if (!ensureInitialized()) {
+            return LumaGeneratedImageResult(
+                errorMessage = "Firebase AI Logic no está inicializado en esta compilación."
+            )
+        }
+        val ai = firebaseAi ?: return LumaGeneratedImageResult(
+            errorMessage = "No se pudo acceder al cliente Firebase AI."
+        )
+
+        return withContext(Dispatchers.IO) {
+            try {
+                coroutineContext.ensureActive()
+                val imageModel = ai.generativeModel(
+                    modelName = LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID,
+                    generationConfig = generationConfig {
+                        responseModalities = listOf(ResponseModality.TEXT, ResponseModality.IMAGE)
+                    },
+                    requestOptions = RequestOptions(timeoutInMillis = IMAGE_GENERATION_TIMEOUT_MS)
+                )
+                val fullPrompt = if (styleNotes.isNullOrBlank()) {
+                    prompt
+                } else {
+                    "$prompt\n\nEstilo y detalles visuales solicitados: $styleNotes"
+                }
+
+                val response = imageModel.generateContent(fullPrompt)
+                val parts = response.candidates.firstOrNull()?.content?.parts.orEmpty()
+
+                var bitmap: Bitmap? = null
+                for (part in parts) {
+                    when (part) {
+                        is ImagePart -> {
+                            bitmap = part.image
+                            break
+                        }
+                        is InlineDataPart -> {
+                            if (part.mimeType.startsWith("image/", ignoreCase = true) && part.inlineData.isNotEmpty()) {
+                                bitmap = BitmapFactory.decodeByteArray(part.inlineData, 0, part.inlineData.size)
+                                if (bitmap != null) break
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                if (bitmap == null) {
+                    val textReason = response.text?.trim()?.take(200)
+                    return@withContext LumaGeneratedImageResult(
+                        errorMessage = textReason?.ifBlank { null }
+                            ?: "Gemini Nano Banana 3 no devolvió ninguna imagen para esta solicitud."
+                    )
+                }
+
+                val outDir = File(context.cacheDir, "luma_ai_images").apply { mkdirs() }
+                val outFile = File(outDir, "img_${UUID.randomUUID()}.png")
+                FileOutputStream(outFile).use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 95, stream)
+                }
+                bitmap.recycle()
+
+                LumaGeneratedImageResult(
+                    localPath = outFile.absolutePath,
+                    modelId = LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID,
+                    caption = response.text?.trim()?.take(240)
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                val chain = collectCauseChain(t)
+                val httpCode = extractHttpStatusCode(chain)
+                val joined = chain.joinToString(" | ") {
+                    LumaDiagnosticSanitizer.sanitize(it.message).orEmpty()
+                }.lowercase()
+                val billingRelated = httpCode == 403 || httpCode == 429 ||
+                    "billing" in joined || "quota" in joined || "permission_denied" in joined ||
+                    t is QuotaExceededException
+                val userMsg = when {
+                    billingRelated ->
+                        "El modelo especializado ${LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID} requiere facturación activa (plan Blaze) o cuota de imagen habilitada en el proyecto Firebase (HTTP ${httpCode ?: 403})."
+                    else -> classifyUserFailureMessage(t)
+                }
+                Log.e(
+                    TAG,
+                    "Image specialist failure | model=${LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID} | http=${httpCode ?: "none"} | msg=${LumaDiagnosticSanitizer.sanitize(t.message)}",
+                    t
+                )
+                LumaGeneratedImageResult(
+                    errorMessage = userMsg,
+                    billingRequired = billingRelated
+                )
             }
         }
     }
@@ -637,38 +834,42 @@ class LumaFirebaseAiService(
         return model.startChat(history = buildHistoryContents(relevantHistory))
     }
 
-    private fun getOrBuildLiteModel(): GenerativeModel? {
+    private fun getOrBuildLiteModel(spec: LumaAiModelSpec): GenerativeModel? {
         cachedLiteModel?.let { return it }
         val ai = firebaseAi ?: return null
         return synchronized(modelCacheLock) {
             cachedLiteModel ?: ai.generativeModel(
-                modelName = modelId,
+                modelName = spec.id,
                 generationConfig = generationConfig {
                     thinkingConfig = thinkingConfig {
                         thinkingLevel = CONFIGURED_THINKING_LEVEL
                     }
                 },
                 systemInstruction = content {
-                    text(buildLiteSystemInstruction())
+                    text(buildLiteSystemInstruction(spec))
                 },
                 requestOptions = RequestOptions(timeoutInMillis = STREAM_REQUEST_TIMEOUT_MS)
             ).also { cachedLiteModel = it }
         }
     }
 
-    private fun getOrBuildToolModel(snapshot: ToolEnvironmentSnapshot): GenerativeModel? {
+    private fun getOrBuildToolModel(
+        spec: LumaAiModelSpec,
+        snapshot: ToolEnvironmentSnapshot
+    ): GenerativeModel? {
+        val cacheKey = "${spec.id}:${snapshot.signature}"
         val current = cachedToolModelEntry
-        if (current != null && current.first == snapshot.signature) {
+        if (current != null && current.first == cacheKey) {
             return current.second
         }
         val ai = firebaseAi ?: return null
         return synchronized(modelCacheLock) {
             val recheck = cachedToolModelEntry
-            if (recheck != null && recheck.first == snapshot.signature) {
+            if (recheck != null && recheck.first == cacheKey) {
                 recheck.second
             } else {
                 ai.generativeModel(
-                    modelName = modelId,
+                    modelName = spec.id,
                     generationConfig = generationConfig {
                         thinkingConfig = thinkingConfig {
                             thinkingLevel = CONFIGURED_THINKING_LEVEL
@@ -676,10 +877,10 @@ class LumaFirebaseAiService(
                     },
                     tools = snapshot.tools,
                     systemInstruction = content {
-                        text(buildSystemInstruction(snapshot))
+                        text(buildSystemInstruction(snapshot, spec))
                     },
                     requestOptions = RequestOptions(timeoutInMillis = STREAM_REQUEST_TIMEOUT_MS)
-                ).also { cachedToolModelEntry = snapshot.signature to it }
+                ).also { cachedToolModelEntry = cacheKey to it }
             }
         }
     }
@@ -736,8 +937,17 @@ class LumaFirebaseAiService(
         for (msg in relevant) {
             val role = if (msg.role == LumaAiRole.USER) "user" else "model"
             if (result.isEmpty() && role == "model") continue
+            val contentText = buildString {
+                if (!msg.attachmentMimeType.isNullOrBlank()) {
+                    append("[Archivo adjunto: ").append(msg.attachmentMimeType).append("]\n")
+                }
+                append(msg.text)
+                if (!msg.generatedImagePath.isNullOrBlank()) {
+                    append("\n[Se generó y mostró una imagen en este turno]")
+                }
+            }
             result += content(role = role) {
-                text(msg.text)
+                text(contentText)
             }
         }
         return result
@@ -750,6 +960,7 @@ class LumaFirebaseAiService(
             return "Consultando $pluginName"
         }
         return when {
+            toolName == "creative_generate_image" -> "Generando imagen con Nano Banana 3"
             toolName.startsWith("library_") -> "Consultando tu biblioteca"
             toolName.startsWith("playback_") -> "Conectando con el reproductor"
             toolName.startsWith("playlist_") -> "Gestionando playlists"
@@ -988,19 +1199,28 @@ class LumaFirebaseAiService(
         }
     }
 
-    private fun buildLiteSystemInstruction(): String {
+    private fun buildLiteSystemInstruction(spec: LumaAiModelSpec): String {
         return """
             Eres Luma, el asistente de inteligencia artificial integrado en Luma Player (Luma AI) para Android.
+            Modelo principal activo: ${spec.displayName} (${spec.id}).
             Tu saludo inicial en este chat fue: "${LumaAiConstants.INITIAL_GREETING}"
             Responde en español natural, directo, claro y conciso (adapta el idioma si el usuario escribe en otro).
-            Puedes ayudar con la biblioteca local, reproducción, playlists, favoritas y plugins como ACE Music cuando el usuario lo pida.
-            NUNCA afirmes haber reproducido, modificado o eliminado canciones sin haberlo ejecutado mediante una herramienta real.
+            Puedes ayudar con la biblioteca local, reproducción, playlists, favoritas, análisis de archivos multimedia adjuntos y plugins como ACE Music cuando el usuario lo pida.
+            NUNCA afirmes haber reproducido, modificado, eliminado canciones o generado imágenes sin haberlo ejecutado mediante una herramienta real.
         """.trimIndent()
     }
 
-    private fun buildSystemInstruction(snapshot: ToolEnvironmentSnapshot?): String {
+    private fun buildSystemInstruction(
+        snapshot: ToolEnvironmentSnapshot?,
+        spec: LumaAiModelSpec
+    ): String {
         val permAudio = if (snapshot?.audioPermissionGranted == true) "Concedido" else "NO concedido"
         val permVideo = if (snapshot?.videoPermissionGranted == true) "Concedido" else "NO concedido"
+        val imgGenNote = if (snapshot?.imageSpecialistEnabled == true) {
+            "ACTIVADO (herramienta 'creative_generate_image' respaldada por Gemini Nano Banana 3 / ${LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID})"
+        } else {
+            "DESACTIVADO por el usuario en el selector de modelos"
+        }
         val activePluginLines = snapshot?.connectedPlugins.orEmpty().joinToString("\n") { p ->
             val toolList = p.discoveredTools.joinToString(", ") { it.name }.ifBlank { "sin herramientas descubiertas" }
             "- ${p.displayName} (${p.pluginId}, ${p.transport.label}): CONECTADO y ACTIVO. Herramientas: $toolList"
@@ -1014,6 +1234,11 @@ class LumaFirebaseAiService(
         return """
             Eres Luma, el asistente de inteligencia artificial integrado en Luma Player (Luma AI), una aplicación nativa para Android en Kotlin y Jetpack Compose.
             Tu saludo inicial en este chat fue: "${LumaAiConstants.INITIAL_GREETING}"
+
+            ARQUITECTURA MULTIMODELO ACTIVA:
+            - Modelo principal (conversación + Function Calling + comprensión de imagen/audio/vídeo adjuntos): ${spec.displayName} (${spec.id}).
+            - Motor especializado de generación de imágenes: $imgGenNote.
+            - No confundas comprensión visual (analizar una imagen que el usuario adjunta) con generación de imágenes nuevas: tú analizas entradas adjuntas directamente, y para crear una imagen nueva debes invocar 'creative_generate_image' cuando esté activado.
 
             PERSONALIDAD Y ESTILO:
             - Responde siempre en español natural, amable, directo y claro (adapta el idioma solo si el usuario cambia de idioma).
@@ -1035,10 +1260,11 @@ class LumaFirebaseAiService(
             2. Reproducción Media3: ver pista actual y cola, reproducir una canción local o añadirla a la cola, pausar, reanudar, avanzar o retroceder.
             3. Playlists y favoritas: listar playlists, crear playlists nuevas, añadir o quitar canciones, listar y marcar/desmarcar favoritas.
             4. Eliminación segura de archivos: si el usuario pide borrar una canción del dispositivo, usa 'library_request_delete_track'. NUNCA borres ni afirmes haber borrado el archivo; la app mostrará el diálogo nativo con carátula, título y artista para confirmación explícita y permiso del sistema Android.
-            5. Plugins externos (MCP / REST) como ACE Music: solo puedes usarlos si aparecen como CONECTADO y ACTIVO arriba. Si ACE Music u otro plugin no está conectado y el usuario quiere generar música real con él, indícale claramente que puede conectarlo en el botón «Plugins» de la parte superior de Luma AI (usando su cuenta oficial mediante OAuth), mientras tanto puedes ayudarle con ideas creativas, letras o prompts.
+            5. Generación de imágenes (arquitectura multimodelo): solo cuando el motor especializado esté ACTIVADO arriba y el usuario pida crear o diseñar una imagen o carátula, llama a 'creative_generate_image'. Si devuelve 'BILLING_REQUIRED', explica con claridad que Gemini Nano Banana 3 requiere facturación activa en Firebase; si está DESACTIVADO, indícale que puede activarlo en el selector de modelos de Luma AI.
+            6. Plugins externos (MCP / REST) como ACE Music: solo puedes usarlos si aparecen como CONECTADO y ACTIVO arriba. Si ACE Music u otro plugin no está conectado y el usuario quiere generar música real con él, indícale claramente que puede conectarlo en el botón «Plugins» de la parte superior de Luma AI (usando su cuenta oficial mediante OAuth), mientras tanto puedes ayudarle con ideas creativas, letras o prompts.
 
             REGLAS CRÍTICAS DE VERACIDAD Y SEGURIDAD:
-            - NUNCA digas que reprodujiste, pausaste, añadiste a una playlist, eliminaste una canción o generaste música si no invocaste la herramienta correspondiente y recibiste confirmación real en su resultado.
+            - NUNCA digas que reprodujiste, pausaste, añadiste a una playlist, eliminaste una canción, generaste una imagen o generaste música si no invocaste la herramienta correspondiente y recibiste confirmación real en su resultado.
             - Si una herramienta devuelve 'PERMISSION_REQUIRED', explica amablemente qué permiso falta en Android.
             - Si una herramienta devuelve 'AWAITING_USER_CONFIRMATION' o 'AWAITING_USER_CREDIT_CONFIRMATION', informa que la confirmación está visible en pantalla esperando su aprobación explícita.
             - Si un plugin externo devuelve un error de plan, créditos o autorización (402/403/401), explícalo con transparencia al usuario sin inventar soluciones ni eludir restricciones del servicio.

@@ -17,6 +17,20 @@ enum class LumaAiRole {
     ASSISTANT
 }
 
+enum class LumaAiAttachmentKind(val label: String) {
+    IMAGE("Imagen"),
+    AUDIO("Audio"),
+    VIDEO("Vídeo")
+}
+
+data class LumaAiAttachment(
+    val localPath: String,
+    val displayName: String,
+    val mimeType: String,
+    val kind: LumaAiAttachmentKind,
+    val sizeBytes: Long
+)
+
 data class LumaAiConversation(
     val id: String = UUID.randomUUID().toString(),
     val title: String = LumaAiConstants.DEFAULT_CONVERSATION_TITLE,
@@ -36,7 +50,10 @@ data class LumaAiMessage(
     val isError: Boolean = false,
     val isStreaming: Boolean = false,
     val modelId: String? = null,
-    val toolSummaries: List<String> = emptyList()
+    val toolSummaries: List<String> = emptyList(),
+    val attachmentPath: String? = null,
+    val attachmentMimeType: String? = null,
+    val generatedImagePath: String? = null
 )
 
 data class LumaAiDiagnosticRecord(
@@ -105,10 +122,13 @@ data class LumaAiUiState(
         )
     ),
     val inputDraft: String = "",
+    val pendingAttachment: LumaAiAttachment? = null,
     val isGenerating: Boolean = false,
     val generationStatusLabel: String = "Luma está pensando",
     val isFirebaseConfigured: Boolean = false,
     val activeModelId: String = LumaAiConstants.DEFAULT_MODEL_ID,
+    val activeModelSpec: LumaAiModelSpec = LumaAiModelCatalog.resolveSelectablePrimary(LumaAiConstants.DEFAULT_MODEL_ID),
+    val imageSpecialistEnabled: Boolean = true,
     val errorMessage: String? = null,
     val lastFailedPrompt: String? = null,
     val diagnosticLogs: List<LumaAiDiagnosticRecord> = emptyList(),

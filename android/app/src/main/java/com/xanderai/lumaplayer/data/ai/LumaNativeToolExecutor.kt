@@ -32,12 +32,21 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+data class LumaGeneratedImageResult(
+    val localPath: String? = null,
+    val modelId: String = LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID,
+    val caption: String? = null,
+    val errorMessage: String? = null,
+    val billingRequired: Boolean = false
+)
+
 data class ToolEnvironmentSnapshot(
     val signature: String,
     val tools: List<Tool>,
     val pluginToolRouting: Map<String, Pair<String, String>>,
     val audioPermissionGranted: Boolean,
     val videoPermissionGranted: Boolean,
+    val imageSpecialistEnabled: Boolean,
     val trackCount: Int,
     val playlistCount: Int,
     val connectedPlugins: List<LumaPluginRuntimeState>,
@@ -49,7 +58,8 @@ data class SingleToolCallOutcome(
     val summaryLabel: String? = null,
     val pendingTrackDeletion: PendingTrackDeletionConfirmation? = null,
     val pendingPluginConfirmation: PendingPluginActionConfirmation? = null,
-    val playableAudios: List<LumaPlayableExternalAudio> = emptyList()
+    val playableAudios: List<LumaPlayableExternalAudio> = emptyList(),
+    val generatedImagePath: String? = null
 )
 
 class LumaNativeToolExecutor(
@@ -60,6 +70,10 @@ class LumaNativeToolExecutor(
 ) {
     private val appContext = context.applicationContext
     private val nativeDeclarations: List<FunctionDeclaration> by lazy { buildNativeDeclarations() }
+    private val imageSpecialistDeclaration: FunctionDeclaration by lazy { buildImageSpecialistDeclaration() }
+
+    @Volatile
+    var specialistImageGenerator: (suspend (prompt: String, styleNotes: String?) -> LumaGeneratedImageResult)? = null
 
     @Volatile
     private var cachedSnapshot: ToolEnvironmentSnapshot? = null
@@ -92,7 +106,10 @@ class LumaNativeToolExecutor(
         }
     }
 
-    suspend fun buildToolEnvironment(forceRefresh: Boolean = false): ToolEnvironmentSnapshot {
+    suspend fun buildToolEnvironment(
+        imageSpecialistEnabled: Boolean = true,
+        forceRefresh: Boolean = false
+    ): ToolEnvironmentSnapshot {
         val audioPerm = hasAudioReadPermission()
         val videoPerm = hasVideoReadPermission()
         val trackCount = mediaRepository.audioTracks.value.size
@@ -105,15 +122,21 @@ class LumaNativeToolExecutor(
         val pluginKey = allPlugins.joinToString(";") { p ->
             "${p.pluginId}:${p.isConnected}:${p.isEnabled}:${p.updatedAt}:${p.discoveredTools.size}"
         }
-        val signature = "a=$audioPerm|v=$videoPerm|t=$trackCount|pl=$playlistCount|p=$pluginKey"
+        val signature = "a=$audioPerm|v=$videoPerm|img=$imageSpecialistEnabled|t=$trackCount|pl=$playlistCount|p=$pluginKey"
 
         val existing = cachedSnapshot
         if (!forceRefresh && existing != null && existing.signature == signature) {
             return existing
         }
 
-        val declarations = ArrayList<FunctionDeclaration>(nativeDeclarations.size + activePlugins.sumOf { it.discoveredTools.size })
+        val extraImg = if (imageSpecialistEnabled) 1 else 0
+        val declarations = ArrayList<FunctionDeclaration>(
+            nativeDeclarations.size + extraImg + activePlugins.sumOf { it.discoveredTools.size }
+        )
         declarations.addAll(nativeDeclarations)
+        if (imageSpecialistEnabled) {
+            declarations.add(imageSpecialistDeclaration)
+        }
 
         val pluginRouting = linkedMapOf<String, Pair<String, String>>()
         activePlugins.forEach { plugin ->
@@ -138,6 +161,7 @@ class LumaNativeToolExecutor(
             pluginToolRouting = pluginRouting,
             audioPermissionGranted = audioPerm,
             videoPermissionGranted = videoPerm,
+            imageSpecialistEnabled = imageSpecialistEnabled,
             trackCount = trackCount,
             playlistCount = playlistCount,
             connectedPlugins = activePlugins,
@@ -178,6 +202,7 @@ class LumaNativeToolExecutor(
             "favorites_list" -> executeListFavorites(call, args)
             "favorites_set" -> executeSetFavorite(call, args)
             "library_request_delete_track" -> executeRequestDeleteTrack(call, args)
+            "creative_generate_image" -> executeCreativeGenerateImage(call, args)
             else -> SingleToolCallOutcome(
                 responsePart = FunctionResponsePart(
                     name = call.name,
@@ -762,6 +787,70 @@ class LumaNativeToolExecutor(
             pendingTrackDeletion = confirmation
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Multimodel Delegation: Image Specialist (Gemini Nano Banana 3)
+    // -------------------------------------------------------------------------
+
+    private suspend fun executeCreativeGenerateImage(
+        call: FunctionCallPart,
+        args: Map<String, JsonElement>
+    ): SingleToolCallOutcome {
+        val prompt = argString(args, "prompt")?.trim().orEmpty()
+        if (prompt.isBlank()) {
+            return invalidArgOutcome(call, "El parámetro 'prompt' es obligatorio para generar una imagen.")
+        }
+        val styleNotes = argString(args, "style_notes")?.trim()?.takeIf { it.isNotEmpty() }
+        val generator = specialistImageGenerator
+            ?: return SingleToolCallOutcome(
+                responsePart = FunctionResponsePart(
+                    name = call.name,
+                    response = LumaJsonBridge.errorObject(
+                        "El motor especializado de imagen (${LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID}) no está disponible en esta sesión.",
+                        "IMAGE_ENGINE_UNAVAILABLE"
+                    ),
+                    id = call.id
+                ),
+                summaryLabel = "Imagen no disponible"
+            )
+
+        val result = generator(prompt, styleNotes)
+        return if (!result.localPath.isNullOrBlank()) {
+            val payload = buildJsonObject {
+                put("status", "ok")
+                put("specialist_model", result.modelId)
+                put("generated_image_saved", true)
+                result.caption?.takeIf { it.isNotBlank() }?.let { put("model_caption", it) }
+                put("message", "Imagen generada correctamente con ${result.modelId} y adjuntada en el chat para el usuario.")
+            }
+            SingleToolCallOutcome(
+                responsePart = FunctionResponsePart(call.name, payload, call.id),
+                summaryLabel = "Imagen: Nano Banana 3",
+                generatedImagePath = result.localPath
+            )
+        } else {
+            val code = if (result.billingRequired) "BILLING_REQUIRED" else "IMAGE_GENERATION_FAILED"
+            val errMsg = result.errorMessage ?: "No se pudo generar la imagen con ${result.modelId}."
+            SingleToolCallOutcome(
+                responsePart = FunctionResponsePart(
+                    name = call.name,
+                    response = LumaJsonBridge.errorObject(errMsg, code = code),
+                    id = call.id
+                ),
+                summaryLabel = if (result.billingRequired) "Imagen: requiere facturación" else "Error de imagen"
+            )
+        }
+    }
+
+    private fun buildImageSpecialistDeclaration(): FunctionDeclaration = FunctionDeclaration(
+        name = "creative_generate_image",
+        description = "Genera una imagen, ilustración o carátula nueva delegando la tarea al modelo especializado Gemini Nano Banana 3 (${LumaAiModelCatalog.IMAGE_SPECIALIST_MODEL_ID}). Úsala solo cuando el usuario pida crear o diseñar una imagen.",
+        parameters = mapOf(
+            "prompt" to Schema.string("Descripción visual detallada de la imagen o carátula a generar"),
+            "style_notes" to Schema.string("Notas opcionales de estilo, iluminación, composición o paleta de colores")
+        ),
+        optionalParameters = listOf("style_notes")
+    )
 
     // -------------------------------------------------------------------------
     // Declarations & Dynamic MCP Schema Converter

@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xanderai.lumaplayer.data.ai.LumaAiConstants
+import com.xanderai.lumaplayer.data.ai.LumaAiModelCatalog
 import com.xanderai.lumaplayer.data.backup.BackupFrequency
 import com.xanderai.lumaplayer.data.backup.GoogleAccountProfile
 import com.xanderai.lumaplayer.data.model.AccentPreset
@@ -91,7 +93,9 @@ data class AppSettings(
     val autoBackupEnabled: Boolean = false,
     val autoBackupWifiOnly: Boolean = true,
     val autoBackupFrequency: BackupFrequency = BackupFrequency.DAILY,
-    val youtubeFallbackSearchMode: YouTubeFallbackSearchMode = YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH
+    val youtubeFallbackSearchMode: YouTubeFallbackSearchMode = YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH,
+    val lumaAiModelId: String = LumaAiConstants.DEFAULT_MODEL_ID,
+    val lumaAiImageSpecialistEnabled: Boolean = true
 )
 
 @Immutable
@@ -183,6 +187,8 @@ class LumaPreferences(private val context: Context) {
         val AUTO_BACKUP_WIFI_ONLY = booleanPreferencesKey("auto_backup_wifi_only")
         val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
         val YOUTUBE_FALLBACK_SEARCH_MODE = stringPreferencesKey("youtube_fallback_search_mode")
+        val LUMA_AI_MODEL_ID = stringPreferencesKey("luma_ai_model_id")
+        val LUMA_AI_IMAGE_SPECIALIST_ENABLED = booleanPreferencesKey("luma_ai_image_specialist_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -280,7 +286,9 @@ class LumaPreferences(private val context: Context) {
                 YouTubeFallbackSearchMode.valueOf(
                     prefs[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] ?: YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH.name
                 )
-            }.getOrDefault(YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH)
+            }.getOrDefault(YouTubeFallbackSearchMode.CONFIRM_BEFORE_SEARCH),
+            lumaAiModelId = LumaAiModelCatalog.resolveSelectablePrimary(prefs[Keys.LUMA_AI_MODEL_ID]).id,
+            lumaAiImageSpecialistEnabled = prefs[Keys.LUMA_AI_IMAGE_SPECIALIST_ENABLED] ?: true
         )
     }
 
@@ -639,6 +647,15 @@ class LumaPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] = mode.name }
     }
 
+    suspend fun setLumaAiModelId(modelId: String) {
+        val resolved = LumaAiModelCatalog.resolveSelectablePrimary(modelId).id
+        context.dataStore.edit { it[Keys.LUMA_AI_MODEL_ID] = resolved }
+    }
+
+    suspend fun setLumaAiImageSpecialistEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LUMA_AI_IMAGE_SPECIALIST_ENABLED] = enabled }
+    }
+
     suspend fun exportSettingsJson(): JSONObject {
         val s = settingsFlow.first()
         return JSONObject().apply {
@@ -691,6 +708,8 @@ class LumaPreferences(private val context: Context) {
             put("queueBehavior", s.queueBehavior.name)
             put("autoScanOnStart", s.autoScanOnStart)
             put("youtubeFallbackSearchMode", s.youtubeFallbackSearchMode.name)
+            put("lumaAiModelId", s.lumaAiModelId)
+            put("lumaAiImageSpecialistEnabled", s.lumaAiImageSpecialistEnabled)
         }
     }
 
@@ -779,6 +798,12 @@ class LumaPreferences(private val context: Context) {
                 if (settingsObj.has("autoScanOnStart")) prefs[Keys.AUTO_SCAN] = settingsObj.optBoolean("autoScanOnStart", true)
                 runCatching { YouTubeFallbackSearchMode.valueOf(settingsObj.optString("youtubeFallbackSearchMode")) }.getOrNull()?.let {
                     prefs[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] = it.name
+                }
+                settingsObj.optString("lumaAiModelId", "").takeIf { it.isNotBlank() }?.let { rawId ->
+                    prefs[Keys.LUMA_AI_MODEL_ID] = LumaAiModelCatalog.resolveSelectablePrimary(rawId).id
+                }
+                if (settingsObj.has("lumaAiImageSpecialistEnabled")) {
+                    prefs[Keys.LUMA_AI_IMAGE_SPECIALIST_ENABLED] = settingsObj.optBoolean("lumaAiImageSpecialistEnabled", true)
                 }
             }
 

@@ -69,7 +69,8 @@ class LumaApplication : Application(), ImageLoaderFactory {
             context = this,
             database = database,
             mediaRepository = repository,
-            playbackController = playbackController
+            playbackController = playbackController,
+            preferences = preferences
         )
         lumaAiRepository.initialize()
     }

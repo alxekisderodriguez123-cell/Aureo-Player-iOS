@@ -1,11 +1,16 @@
 package com.xanderai.lumaplayer.data.ai
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.xanderai.lumaplayer.data.local.AiConversationEntity
 import com.xanderai.lumaplayer.data.local.AiMessageEntity
 import com.xanderai.lumaplayer.data.local.LumaDatabase
 import com.xanderai.lumaplayer.data.model.AudioTrack
+import com.xanderai.lumaplayer.data.preferences.LumaPreferences
 import com.xanderai.lumaplayer.data.repository.LumaRepository
 import com.xanderai.lumaplayer.playback.PlaybackController
 import kotlinx.coroutines.CancellationException
@@ -16,10 +21,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -27,7 +36,8 @@ class LumaAiRepository(
     context: Context,
     private val database: LumaDatabase,
     private val mediaRepository: LumaRepository,
-    private val playbackController: PlaybackController
+    private val playbackController: PlaybackController,
+    private val preferences: LumaPreferences? = null
 ) {
     private val appContext = context.applicationContext
     private val chatDao = database.aiChatDao()
@@ -48,6 +58,7 @@ class LumaAiRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeGenerationJob: Job? = null
     private val generationSeq = AtomicLong(0L)
+    private var lastFailedAttachment: LumaAiAttachment? = null
 
     private val _uiState = MutableStateFlow(LumaAiUiState())
     val uiState: StateFlow<LumaAiUiState> = _uiState.asStateFlow()
@@ -59,6 +70,23 @@ class LumaAiRepository(
     private var initializedConversations = false
 
     init {
+        preferences?.let { prefs ->
+            scope.launch {
+                prefs.settingsFlow
+                    .map { it.lumaAiModelId to it.lumaAiImageSpecialistEnabled }
+                    .distinctUntilChanged()
+                    .collect { (savedModelId, specialistEnabled) ->
+                        val resolvedSpec = service.setPrimaryModel(savedModelId)
+                        _uiState.update {
+                            it.copy(
+                                activeModelId = resolvedSpec.id,
+                                activeModelSpec = resolvedSpec,
+                                imageSpecialistEnabled = specialistEnabled
+                            )
+                        }
+                    }
+            }
+        }
         scope.launch {
             val (savedErrors, savedConnTest) = withContext(Dispatchers.IO) {
                 diagnosticsStore.loadErrorLogs() to diagnosticsStore.loadLastConnectionTest()
@@ -169,6 +197,157 @@ class LumaAiRepository(
 
     fun updateInputDraft(draft: String) {
         _uiState.update { it.copy(inputDraft = draft) }
+    }
+
+    fun selectPrimaryModel(candidateModelId: String) {
+        if (!LumaAiModelCatalog.isSelectablePrimary(candidateModelId)) return
+        val resolved = service.setPrimaryModel(candidateModelId)
+        _uiState.update {
+            it.copy(
+                activeModelId = resolved.id,
+                activeModelSpec = resolved,
+                errorMessage = null
+            )
+        }
+        scope.launch {
+            preferences?.setLumaAiModelId(resolved.id)
+        }
+    }
+
+    fun setImageSpecialistEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(imageSpecialistEnabled = enabled) }
+        service.clearAllCachedSessions()
+        scope.launch {
+            preferences?.setLumaAiImageSpecialistEnabled(enabled)
+        }
+    }
+
+    fun clearPendingAttachment() {
+        _uiState.update { it.copy(pendingAttachment = null) }
+    }
+
+    fun attachMediaFromUri(uri: Uri) {
+        scope.launch {
+            val resolver = appContext.contentResolver
+            val rawMime = resolver.getType(uri)
+            val extFromUri = MimeTypeMap.getFileExtensionFromUrl(uri.toString())
+            val guessedMime = rawMime ?: extFromUri?.takeIf { it.isNotBlank() }?.let {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase())
+            }
+            val mimeType = guessedMime ?: "application/octet-stream"
+            val kind = when {
+                mimeType.startsWith("image/", ignoreCase = true) -> LumaAiAttachmentKind.IMAGE
+                mimeType.startsWith("audio/", ignoreCase = true) -> LumaAiAttachmentKind.AUDIO
+                mimeType.startsWith("video/", ignoreCase = true) -> LumaAiAttachmentKind.VIDEO
+                else -> {
+                    _uiState.update {
+                        it.copy(errorMessage = "Formato no compatible. Adjunta una imagen, audio o vídeo.")
+                    }
+                    return@launch
+                }
+            }
+
+            val spec = _uiState.value.activeModelSpec
+            val supported = when (kind) {
+                LumaAiAttachmentKind.IMAGE -> spec.supportsImageInput
+                LumaAiAttachmentKind.AUDIO -> spec.supportsAudioInput
+                LumaAiAttachmentKind.VIDEO -> spec.supportsVideoInput
+            }
+            if (!supported) {
+                _uiState.update {
+                    it.copy(errorMessage = "${spec.displayName} no admite entradas de ${kind.label.lowercase()}.")
+                }
+                return@launch
+            }
+
+            val attachmentResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    var displayName = "archivo_${kind.name.lowercase()}"
+                    var declaredSize = -1L
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) {
+                                cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0) {
+                                declaredSize = cursor.getLong(sizeIdx)
+                            }
+                        }
+                    }
+
+                    val maxBytes = 8 * 1024 * 1024L
+                    val dir = File(appContext.cacheDir, "luma_ai_attachments").apply { mkdirs() }
+
+                    if (kind == LumaAiAttachmentKind.IMAGE) {
+                        val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("No se pudo abrir la imagen seleccionada.")
+                        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                            ?: error("No se pudo decodificar la imagen.")
+                        val maxDim = 1280
+                        val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                            val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                            val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                            val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                                if (it !== decoded) decoded.recycle()
+                            }
+                        } else decoded
+
+                        val outFile = File(dir, "att_${UUID.randomUUID()}.jpg")
+                        FileOutputStream(outFile).use { out ->
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                        }
+                        scaled.recycle()
+                        LumaAiAttachment(
+                            localPath = outFile.absolutePath,
+                            displayName = displayName,
+                            mimeType = "image/jpeg",
+                            kind = kind,
+                            sizeBytes = outFile.length()
+                        )
+                    } else {
+                        if (declaredSize > maxBytes) {
+                            error("El archivo supera el límite de 8 MB para envío directo.")
+                        }
+                        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
+                        val outFile = File(dir, "att_${UUID.randomUUID()}.$ext")
+                        var totalCopied = 0L
+                        resolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(outFile).use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read < 0) break
+                                    totalCopied += read
+                                    if (totalCopied > maxBytes) {
+                                        outFile.delete()
+                                        error("El archivo supera el límite de 8 MB para envío directo.")
+                                    }
+                                    output.write(buf, 0, read)
+                                }
+                            }
+                        } ?: error("No se pudo leer el archivo seleccionado.")
+                        LumaAiAttachment(
+                            localPath = outFile.absolutePath,
+                            displayName = displayName,
+                            mimeType = mimeType,
+                            kind = kind,
+                            sizeBytes = outFile.length()
+                        )
+                    }
+                }
+            }
+
+            attachmentResult.onSuccess { prepared ->
+                _uiState.update { it.copy(pendingAttachment = prepared, errorMessage = null) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "No se pudo adjuntar el archivo.")
+                }
+            }
+        }
     }
 
     fun dismissError() {
@@ -284,16 +463,27 @@ class LumaAiRepository(
         val stateSnapshot = _uiState.value
         if (stateSnapshot.isGenerating) return
 
-        val prompt = (overrideText ?: stateSnapshot.inputDraft).trim()
-        if (prompt.isEmpty()) return
+        val attachment = if (overrideText == null) stateSnapshot.pendingAttachment else null
+        val rawPrompt = (overrideText ?: stateSnapshot.inputDraft).trim()
+        if (rawPrompt.isEmpty() && attachment == null) return
+        val prompt = rawPrompt.ifEmpty {
+            when (attachment?.kind) {
+                LumaAiAttachmentKind.IMAGE -> "Analiza esta imagen."
+                LumaAiAttachmentKind.AUDIO -> "Analiza este audio."
+                LumaAiAttachmentKind.VIDEO -> "Analiza este vídeo."
+                null -> ""
+            }
+        }
 
         // Marcar generación activa de inmediato para evitar envíos duplicados ante toques rápidos
         val myGenId = generationSeq.incrementAndGet()
+        lastFailedAttachment = null
         _uiState.update { current ->
             current.copy(
                 inputDraft = if (overrideText == null) "" else current.inputDraft,
+                pendingAttachment = if (overrideText == null) null else current.pendingAttachment,
                 isGenerating = true,
-                generationStatusLabel = "Luma está pensando",
+                generationStatusLabel = if (attachment != null) "Analizando ${attachment.kind.label.lowercase()}" else "Luma está pensando",
                 errorMessage = null,
                 lastFailedPrompt = null
             )
@@ -312,7 +502,9 @@ class LumaAiRepository(
             val userMessage = LumaAiMessage(
                 conversationId = convId,
                 role = LumaAiRole.USER,
-                text = prompt
+                text = prompt,
+                attachmentPath = attachment?.localPath,
+                attachmentMimeType = attachment?.mimeType
             )
 
             // Auto-titular conversación nueva a partir del primer mensaje del usuario
@@ -345,7 +537,8 @@ class LumaAiRepository(
                 generationId = myGenId,
                 conversationId = convId,
                 priorMessages = priorForGemini,
-                prompt = prompt
+                prompt = prompt,
+                attachment = attachment
             )
         }
     }
@@ -354,11 +547,13 @@ class LumaAiRepository(
         val stateSnapshot = _uiState.value
         if (stateSnapshot.isGenerating) return
         val failedPrompt = stateSnapshot.lastFailedPrompt?.trim().orEmpty()
-        if (failedPrompt.isEmpty()) return
+        val failedAttachment = lastFailedAttachment
+        if (failedPrompt.isEmpty() && failedAttachment == null) return
         val convId = stateSnapshot.activeConversationId
         if (convId.isBlank()) return
 
         val myGenId = generationSeq.incrementAndGet()
+        lastFailedAttachment = null
         _uiState.update { current ->
             current.copy(
                 isGenerating = true,
@@ -400,7 +595,8 @@ class LumaAiRepository(
                 generationId = myGenId,
                 conversationId = convId,
                 priorMessages = priorForGemini,
-                prompt = failedPrompt
+                prompt = failedPrompt,
+                attachment = failedAttachment
             )
         }
     }
@@ -538,7 +734,8 @@ class LumaAiRepository(
         generationId: Long,
         conversationId: String,
         priorMessages: List<LumaAiMessage>,
-        prompt: String
+        prompt: String,
+        attachment: LumaAiAttachment? = null
     ) {
         val streamingMsgId = "stream_${UUID.randomUUID()}"
         activeGenerationJob?.cancel()
@@ -548,6 +745,8 @@ class LumaAiRepository(
                     conversationId = conversationId,
                     priorMessages = priorMessages,
                     userText = prompt,
+                    attachment = attachment,
+                    imageSpecialistEnabled = _uiState.value.imageSpecialistEnabled,
                     onStatusUpdate = { statusLabel ->
                         if (generationSeq.get() != generationId) return@sendMessage
                         _uiState.update {
@@ -571,6 +770,7 @@ class LumaAiRepository(
 
                 when (result) {
                     is LumaAiGenerationResult.Success -> {
+                        lastFailedAttachment = null
                         val replyMessage = LumaAiMessage(
                             id = streamingMsgId,
                             conversationId = conversationId,
@@ -578,7 +778,8 @@ class LumaAiRepository(
                             text = result.replyText,
                             isStreaming = false,
                             modelId = result.modelId,
-                            toolSummaries = result.toolSummaries
+                            toolSummaries = result.toolSummaries,
+                            generatedImagePath = result.generatedImagePath
                         )
                         withContext(Dispatchers.IO) {
                             val idx = chatDao.getMessagesSync(conversationId).size
@@ -611,6 +812,7 @@ class LumaAiRepository(
                     }
 
                     is LumaAiGenerationResult.Failure -> {
+                        lastFailedAttachment = attachment
                         val errorBubble = LumaAiMessage(
                             conversationId = conversationId,
                             role = LumaAiRole.ASSISTANT,
@@ -840,7 +1042,10 @@ class LumaAiRepository(
             isError = msg.isError,
             modelId = msg.modelId,
             toolSummaries = summariesJson,
-            orderIndex = orderIndex
+            orderIndex = orderIndex,
+            attachmentPath = msg.attachmentPath,
+            attachmentMimeType = msg.attachmentMimeType,
+            generatedImagePath = msg.generatedImagePath
         )
     }
 
@@ -861,7 +1066,10 @@ class LumaAiRepository(
             timestampMs = entity.timestampMs,
             isError = entity.isError,
             modelId = entity.modelId,
-            toolSummaries = summaries
+            toolSummaries = summaries,
+            attachmentPath = entity.attachmentPath,
+            attachmentMimeType = entity.attachmentMimeType,
+            generatedImagePath = entity.generatedImagePath
         )
     }
 }
