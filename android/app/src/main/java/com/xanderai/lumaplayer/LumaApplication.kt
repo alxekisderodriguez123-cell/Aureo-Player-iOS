@@ -65,7 +65,12 @@ class LumaApplication : Application(), ImageLoaderFactory {
         youTubeAccountManager = StandaloneYouTubeAccountManager()
         youTubeApiService = YouTubeApiService(this)
         youTubeRepository = YouTubeRepository(youTubeApiService, youTubeAccountManager)
-        lumaAiRepository = LumaAiRepository(this)
+        lumaAiRepository = LumaAiRepository(
+            context = this,
+            database = database,
+            mediaRepository = repository,
+            playbackController = playbackController
+        )
         lumaAiRepository.initialize()
     }
 

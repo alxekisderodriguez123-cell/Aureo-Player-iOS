@@ -113,6 +113,16 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW) return
         val app = application as LumaApplication
+
+        // Interceptar callbacks OAuth oficiales de plugins MCP (p. ej. ACE Music)
+        if (data.scheme == "com.xanderai.lumaplayer" &&
+            data.host == "oauth" &&
+            data.path?.startsWith("/mcp") == true
+        ) {
+            app.lumaAiRepository.handleOAuthRedirect(data)
+            return
+        }
+
         val mime = intent.type ?: contentResolver.getType(data) ?: ""
         val kind = if (mime.startsWith("video/")) MediaKind.VIDEO else MediaKind.AUDIO
         val title = data.lastPathSegment ?: "Archivo multimedia"

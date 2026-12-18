@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,13 +40,28 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -53,8 +69,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,54 +83,92 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanderai.lumaplayer.data.ai.LumaAiConstants
+import com.xanderai.lumaplayer.data.ai.LumaAiConversation
 import com.xanderai.lumaplayer.data.ai.LumaAiMessage
 import com.xanderai.lumaplayer.data.ai.LumaAiRepository
 import com.xanderai.lumaplayer.data.ai.LumaAiRole
+import com.xanderai.lumaplayer.data.ai.LumaPlayableExternalAudio
+import com.xanderai.lumaplayer.data.model.AudioTrack
+import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
+import com.xanderai.lumaplayer.ui.components.LumaAiLogoMark
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private val STARTER_PROMPTS = listOf(
-    "Quiero hablar contigo",
+    "¿Qué canciones tengo en mi biblioteca?",
+    "Crea una playlist con mis favoritas",
     "Quiero crear música",
-    "¿Qué puedo hacer en Luma Player?"
+    "¿Qué está sonando ahora?"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LumaAiScreen(
     repository: LumaAiRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenPlugins: () -> Unit,
+    onRequestSystemTrackDelete: (AudioTrack) -> Unit,
+    onPlayExternalAudio: (LumaPlayableExternalAudio) -> Unit
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
 
     val uiState by repository.uiState.collectAsState()
     val listState = rememberLazyListState()
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dateFormatter = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
+
+    var showChatsSheet by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
+
+    val connectedPluginsCount = remember(uiState.plugins) {
+        uiState.plugins.count { it.isConnected && it.isEnabled }
+    }
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            if (totalItems <= 1) true
+            else {
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= totalItems - 2
+            }
+        }
+    }
 
     LaunchedEffect(repository) {
         repository.initialize()
     }
 
-    LaunchedEffect(uiState.messages.size, uiState.isGenerating) {
-        val lastIndex = uiState.messages.size + if (uiState.isGenerating) 1 else 0
-        if (lastIndex > 0) {
-            listState.animateScrollToItem(lastIndex - 1)
+    // Smart auto-scroll: solo bajar si estamos cerca del final o el último mensaje es del usuario recién enviado
+    LaunchedEffect(uiState.messages.size, uiState.activeConversationId) {
+        val total = uiState.messages.size + if (uiState.isGenerating) 1 else 0
+        val lastIsUser = uiState.messages.lastOrNull()?.role == LumaAiRole.USER
+        if (total > 0 && (isNearBottom || lastIsUser)) {
+            listState.animateScrollToItem(total - 1)
         }
     }
 
@@ -133,9 +191,9 @@ fun LumaAiScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             IconButton(
                 onClick = {
@@ -150,43 +208,42 @@ fun LumaAiScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(palette.accentPrimary, palette.accentSecondary)
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = LumaAiConstants.ASSISTANT_NAME,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            LumaAiLogoMark(size = 34.dp, glowPhase = 0.6f)
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        haptics.tick()
+                        showChatsSheet = true
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = uiState.activeConversationTitle,
+                        color = palette.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Cambiar chat",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 Text(
-                    text = LumaAiConstants.ASSISTANT_NAME,
-                    color = palette.textPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Asistente inteligente de Luma Player",
+                    text = "${uiState.conversations.size} chat(s) · $connectedPluginsCount plugin(s) activo(s)",
                     color = palette.textMuted,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -195,15 +252,60 @@ fun LumaAiScreen(
             IconButton(
                 onClick = {
                     haptics.tick()
-                    repository.resetConversation()
-                },
-                enabled = !uiState.isGenerating
+                    showChatsSheet = true
+                }
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Nueva conversación",
-                    tint = if (!uiState.isGenerating) palette.textPrimary else palette.textMuted
+                    imageVector = Icons.Rounded.Forum,
+                    contentDescription = "Historial de chats",
+                    tint = palette.textPrimary
                 )
+            }
+
+            IconButton(
+                onClick = {
+                    haptics.tick()
+                    repository.createNewConversation()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddComment,
+                    contentDescription = "Nuevo chat",
+                    tint = palette.accentSecondary
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = {
+                        haptics.tick()
+                        onOpenPlugins()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Extension,
+                        contentDescription = "Plugins",
+                        tint = if (connectedPluginsCount > 0) palette.accentSecondary else palette.textPrimary
+                    )
+                }
+                if (connectedPluginsCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 6.dp)
+                            .size(15.dp)
+                            .clip(CircleShape)
+                            .background(palette.accentPrimary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = connectedPluginsCount.coerceAtMost(9).toString(),
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -219,8 +321,8 @@ fun LumaAiScreen(
                 enableBackdropBlur = false,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .padding(bottom = 8.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 6.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -245,72 +347,202 @@ fun LumaAiScreen(
             }
         }
 
-        // Messages List
-        LazyColumn(
-            state = listState,
+        // Chat Body + Scroll-to-bottom overlay
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxWidth()
         ) {
-            itemsIndexed(
-                items = uiState.messages,
-                key = { _, msg -> msg.id },
-                contentType = { _, msg -> msg.role }
-            ) { index, message ->
-                val isLastError = message.isError && index == uiState.messages.lastIndex && !uiState.isGenerating
-                LumaAiMessageBubble(
-                    message = message,
-                    timeText = timeFormatter.format(Date(message.timestampMs)),
-                    canRetry = isLastError && !uiState.lastFailedPrompt.isNullOrBlank(),
-                    onRetry = {
-                        haptics.tick()
-                        repository.retryLastFailedMessage()
-                    }
-                )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                itemsIndexed(
+                    items = uiState.messages,
+                    key = { _, msg -> msg.id },
+                    contentType = { _, msg -> msg.role }
+                ) { index, message ->
+                    val isLastError = message.isError && index == uiState.messages.lastIndex && !uiState.isGenerating
+                    LumaAiMessageBubble(
+                        message = message,
+                        timeText = timeFormatter.format(Date(message.timestampMs)),
+                        canRetry = isLastError && !uiState.lastFailedPrompt.isNullOrBlank(),
+                        onRetry = {
+                            haptics.tick()
+                            repository.retryLastFailedMessage()
+                        }
+                    )
 
-                // Quick starter suggestions below the initial greeting
-                if (index == 0 && uiState.messages.size == 1 && !uiState.isGenerating) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        STARTER_PROMPTS.forEach { suggestion ->
-                            LiquidGlassCard(
-                                cornerRadius = 16.dp,
-                                tier = LumaGlassTier.ROW,
-                                enableBackdropBlur = false,
-                                onClick = {
-                                    haptics.tick()
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    repository.sendMessage(suggestion)
+                    if (index == 0 && uiState.messages.size == 1 && !uiState.isGenerating) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            STARTER_PROMPTS.forEach { suggestion ->
+                                LiquidGlassCard(
+                                    cornerRadius = 16.dp,
+                                    tier = LumaGlassTier.ROW,
+                                    enableBackdropBlur = false,
+                                    onClick = {
+                                        haptics.tick()
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        repository.sendMessage(suggestion)
+                                    }
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        color = palette.accentSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.isGenerating) {
+                    item(key = "luma_ai_typing_indicator", contentType = "typing") {
+                        LumaAiGeneratingBubble(
+                            statusLabel = uiState.generationStatusLabel,
+                            animateDots = effects.effectiveAnimations,
+                            onStop = {
+                                haptics.tick()
+                                repository.stopGeneration()
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (!isNearBottom && uiState.messages.isNotEmpty()) {
+                LiquidGlassCard(
+                    cornerRadius = 18.dp,
+                    tier = LumaGlassTier.DOCK,
+                    strong = true,
+                    enableBackdropBlur = false,
+                    onClick = {
+                        haptics.tick()
+                        scope.launch {
+                            val last = (uiState.messages.size + if (uiState.isGenerating) 1 else 0) - 1
+                            if (last >= 0) listState.animateScrollToItem(last)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = palette.accentSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Ir al final",
+                            color = palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Authorized playable audio links from plugins (e.g. ACE Music)
+        AnimatedVisibility(visible = uiState.playableExternalAudios.isNotEmpty()) {
+            val latestAudio = uiState.playableExternalAudios.lastOrNull()
+            if (latestAudio != null) {
+                LiquidGlassCard(
+                    tier = LumaGlassTier.ROW,
+                    cornerRadius = 16.dp,
+                    enableBackdropBlur = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accentPrimary.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = palette.accentSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = latestAudio.title,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${latestAudio.sourcePluginName} · Audio listo",
+                                color = palette.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                onPlayExternalAudio(latestAudio)
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Reproducir pista externa",
+                                tint = palette.accentSecondary
+                            )
+                        }
+                        if (latestAudio.downloadable) {
+                            IconButton(
+                                onClick = {
+                                    runCatching { uriHandler.openUri(latestAudio.audioUrl) }
+                                },
+                                modifier = Modifier.size(32.dp)
                             ) {
-                                Text(
-                                    text = suggestion,
-                                    color = palette.accentSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Abrir audio autorizado",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
                 }
             }
-
-            if (uiState.isGenerating) {
-                item(key = "luma_ai_typing_indicator", contentType = "typing") {
-                    LumaAiGeneratingBubble(animateDots = effects.effectiveAnimations)
-                }
-            }
         }
 
-        // Bottom Input Composer
+        // Bottom Input Composer (Send or Stop Generation)
         LiquidGlassCard(
             tier = LumaGlassTier.DOCK,
             cornerRadius = 24.dp,
@@ -332,12 +564,11 @@ fun LumaAiScreen(
                     onValueChange = { repository.updateInputDraft(it) },
                     placeholder = {
                         Text(
-                            text = "Escribe a Luma AI…",
+                            text = if (uiState.isGenerating) "Luma está respondiendo…" else "Escribe a Luma AI…",
                             color = palette.textMuted,
                             fontSize = 14.sp
                         )
                     },
-                    enabled = !uiState.isGenerating,
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { sendAction() }),
@@ -354,41 +585,369 @@ fun LumaAiScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                val canSend = uiState.inputDraft.isNotBlank() && !uiState.isGenerating
-                Box(
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (canSend) {
-                                Brush.linearGradient(
-                                    listOf(palette.accentPrimary, palette.accentSecondary)
-                                )
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        palette.glassSurfaceStrong,
-                                        palette.glassSurface
-                                    )
-                                )
-                            }
+                if (uiState.isGenerating) {
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.danger.copy(alpha = 0.88f))
+                            .clickable {
+                                haptics.tick()
+                                repository.stopGeneration()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Detener respuesta",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
                         )
-                        .clickable(enabled = canSend, onClick = sendAction),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Enviar mensaje",
-                        tint = if (canSend) Color.White else palette.textMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    }
+                } else {
+                    val canSend = uiState.inputDraft.isNotBlank()
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (canSend) {
+                                    Brush.linearGradient(
+                                        listOf(palette.accentPrimary, palette.accentSecondary)
+                                    )
+                                } else {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            palette.glassSurfaceStrong,
+                                            palette.glassSurface
+                                        )
+                                    )
+                                }
+                            )
+                            .clickable(enabled = canSend, onClick = sendAction),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Enviar mensaje",
+                            tint = if (canSend) Color.White else palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
     }
+
+    // Chats Manager Bottom Sheet (Switch / New / Rename / Delete)
+    if (showChatsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showChatsSheet = false },
+            containerColor = palette.backgroundMid
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Conversaciones de Luma AI",
+                        color = palette.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = {
+                            haptics.tick()
+                            showChatsSheet = false
+                            repository.createNewConversation()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accentPrimary,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Nuevo chat", fontSize = 12.sp)
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        items = uiState.conversations,
+                        key = { it.id }
+                    ) { conv ->
+                        val active = conv.id == uiState.activeConversationId
+                        LiquidGlassCard(
+                            tier = if (active) LumaGlassTier.CARD else LumaGlassTier.ROW,
+                            cornerRadius = 16.dp,
+                            strong = active,
+                            enableBackdropBlur = false,
+                            onClick = {
+                                haptics.tick()
+                                showChatsSheet = false
+                                repository.selectConversation(conv.id)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (active) {
+                                        Modifier.border(
+                                            1.dp,
+                                            palette.accentSecondary.copy(alpha = 0.65f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                    } else Modifier
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = conv.title,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = conv.previewText,
+                                        color = palette.textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${dateFormatter.format(Date(conv.updatedAt))} · ${conv.messageCount} mensajes",
+                                        color = palette.textMuted,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        renameTarget = conv
+                                        renameDraft = conv.title
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Renombrar chat",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { deleteTarget = conv },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Eliminar chat",
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Rename Chat Dialog
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Renombrar conversación") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Nombre del chat") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameDraft.isNotBlank(),
+                    onClick = {
+                        repository.renameConversation(target.id, renameDraft)
+                        renameTarget = null
+                    }
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // Delete Chat Confirmation Dialog
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("¿Eliminar conversación?") },
+            text = {
+                Text("Se borrará «${target.title}» y todo su historial en Luma AI. Tus canciones y playlists no se verán afectadas.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        repository.deleteConversation(target.id)
+                        deleteTarget = null
+                    }
+                ) {
+                    Text("Eliminar", color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // Explicit Permanent Track Deletion Confirmation Dialog (Artwork, Title, Artist + System Prompt next)
+    uiState.pendingTrackDeletion?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { repository.dismissPendingTrackDeletion() },
+            title = { Text("Eliminar del dispositivo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ArtworkThumbnail(
+                            artUri = pending.artUri,
+                            title = pending.title,
+                            modifier = Modifier.size(64.dp),
+                            cornerRadius = 14.dp,
+                            targetSizeDp = 64.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pending.title,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = pending.artist,
+                                color = palette.textSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pending.album.isNotBlank()) {
+                                Text(
+                                    text = pending.album,
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Esta acción eliminará definitivamente el archivo de audio de tu dispositivo y lo retirará de tu biblioteca, playlists y cola de reproducción.",
+                        fontSize = 13.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val realTrack = repository.consumePendingTrackDeletion()
+                        if (realTrack != null) {
+                            onRequestSystemTrackDelete(realTrack)
+                        }
+                    }
+                ) {
+                    Text("Eliminar definitivamente", color = palette.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { repository.dismissPendingTrackDeletion() }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // Explicit Confirmation Dialog before Credit-Consuming Plugin Execution (e.g. ACE Music)
+    uiState.pendingPluginConfirmation?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { repository.dismissPendingPluginAction() },
+            title = { Text("Confirmar acción en ${pending.pluginName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Herramienta: ${pending.actionTitle}",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "Parámetros: ${pending.argumentsSummary}",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = pending.creditWarning,
+                        color = palette.accentSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { repository.confirmPendingPluginAction() }) {
+                    Text("Autorizar y ejecutar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { repository.dismissPendingPluginAction() }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LumaAiMessageBubble(
     message: LumaAiMessage,
@@ -444,7 +1003,7 @@ private fun LumaAiMessageBubble(
                 strong = !message.isError,
                 enableBackdropBlur = false,
                 modifier = Modifier
-                    .widthIn(max = 324.dp)
+                    .widthIn(max = 328.dp)
                     .then(
                         if (message.isError) {
                             Modifier.border(
@@ -461,12 +1020,16 @@ private fun LumaAiMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = if (message.isError) Icons.Rounded.WarningAmber else Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (message.isError) palette.danger else palette.accentSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        if (message.isError) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = palette.danger,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        } else {
+                            LumaAiLogoMark(size = 18.dp, glowPhase = 0.5f)
+                        }
                         Text(
                             text = if (message.isError) "No se pudo completar" else LumaAiConstants.ASSISTANT_NAME,
                             color = if (message.isError) palette.danger else palette.accentSecondary,
@@ -480,6 +1043,35 @@ private fun LumaAiMessageBubble(
                             fontSize = 10.sp
                         )
                     }
+
+                    if (message.toolSummaries.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            message.toolSummaries.forEach { summary ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accentPrimary.copy(alpha = 0.16f))
+                                        .border(
+                                            BorderStroke(0.8.dp, palette.accentSecondary.copy(alpha = 0.35f)),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = summary,
+                                        color = palette.accentSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = message.text,
@@ -508,7 +1100,11 @@ private fun LumaAiMessageBubble(
 }
 
 @Composable
-private fun LumaAiGeneratingBubble(animateDots: Boolean) {
+private fun LumaAiGeneratingBubble(
+    statusLabel: String,
+    animateDots: Boolean,
+    onStop: () -> Unit
+) {
     val palette = LocalLumaPalette.current
     val transition = rememberInfiniteTransition(label = "luma_ai_thinking")
     val phase by transition.animateFloat(
@@ -531,18 +1127,13 @@ private fun LumaAiGeneratingBubble(animateDots: Boolean) {
             enableBackdropBlur = false
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = palette.accentSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
+                LumaAiLogoMark(size = 18.dp, glowPhase = (phase / 3f))
                 Text(
-                    text = "Luma está pensando",
+                    text = statusLabel,
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -552,7 +1143,7 @@ private fun LumaAiGeneratingBubble(animateDots: Boolean) {
                         val activeAlpha = if (!animateDots) {
                             0.75f
                         } else {
-                            val dist = kotlin.math.abs(phase - i)
+                            val dist = abs(phase - i)
                             (1f - (dist.coerceAtMost(1.2f) / 1.2f) * 0.65f).coerceIn(0.3f, 1f)
                         }
                         Box(
@@ -564,6 +1155,17 @@ private fun LumaAiGeneratingBubble(animateDots: Boolean) {
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Detener",
+                    color = palette.danger,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onStop)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
         }
     }

@@ -25,8 +25,23 @@
 }
 -keep class com.xanderai.lumaplayer.ui.screens.YouTubeIFrameJsBridge { *; }
 
-# Keep Firebase AI Logic & App Check serialization and model classes
+# Keep Firebase AI Logic, App Check, Play Integrity & kotlinx.serialization metadata needed in Release R8
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeParameterAnnotations
+-keep class kotlin.Metadata { *; }
 -keep class com.google.firebase.ai.** { *; }
 -keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
+-keep @kotlinx.serialization.Serializable class * { *; }
+-keepclassmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+    kotlinx.serialization.KSerializer $$serializer(...);
+}
+-keepnames class io.ktor.client.**
+-keep class io.ktor.client.engine.okhttp.** { *; }
+-keep class io.ktor.client.engine.android.** { *; }
+-keep class io.ktor.client.plugins.contentnegotiation.** { *; }
 -keep class com.xanderai.lumaplayer.data.ai.** { *; }
 -dontwarn com.google.firebase.**
+-dontwarn io.ktor.**
+-dontwarn kotlinx.serialization.**
+-dontwarn com.google.android.play.core.integrity.**

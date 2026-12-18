@@ -311,6 +311,115 @@ interface BackupDao {
     suspend fun upsertRunState(entity: BackupRunStateEntity)
 }
 
+@Entity(
+    tableName = "ai_conversations",
+    indices = [Index("updatedAt")]
+)
+data class AiConversationEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val isPinned: Boolean = false
+)
+
+@Entity(
+    tableName = "ai_messages",
+    indices = [Index("conversationId"), Index(value = ["conversationId", "orderIndex"])]
+)
+data class AiMessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val role: String,
+    val text: String,
+    val timestampMs: Long,
+    val isError: Boolean,
+    val modelId: String?,
+    val toolSummaries: String? = null,
+    val orderIndex: Int
+)
+
+@Entity(tableName = "ai_plugin_states")
+data class AiPluginStateEntity(
+    @PrimaryKey val pluginId: String,
+    val displayName: String,
+    val description: String,
+    val transportType: String,
+    val endpointUrl: String,
+    val authMode: String,
+    val isBuiltIn: Boolean,
+    val isConnected: Boolean,
+    val isEnabled: Boolean,
+    val accountLabel: String?,
+    val lastError: String?,
+    val discoveredToolsJson: String?,
+    val requestedPermissionsJson: String?,
+    val updatedAt: Long
+)
+
+@Dao
+interface AiChatDao {
+    @Query("SELECT * FROM ai_conversations ORDER BY isPinned DESC, updatedAt DESC")
+    fun observeConversations(): Flow<List<AiConversationEntity>>
+
+    @Query("SELECT * FROM ai_conversations ORDER BY isPinned DESC, updatedAt DESC")
+    suspend fun getConversationsSync(): List<AiConversationEntity>
+
+    @Query("SELECT * FROM ai_conversations WHERE id = :id LIMIT 1")
+    suspend fun getConversation(id: String): AiConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversation(entity: AiConversationEntity)
+
+    @Query("UPDATE ai_conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renameConversation(id: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE ai_conversations SET updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchConversation(id: String, updatedAt: Long)
+
+    @Query("DELETE FROM ai_conversations WHERE id = :id")
+    suspend fun deleteConversation(id: String)
+
+    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY orderIndex ASC, timestampMs ASC")
+    fun observeMessages(conversationId: String): Flow<List<AiMessageEntity>>
+
+    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY orderIndex ASC, timestampMs ASC")
+    suspend fun getMessagesSync(conversationId: String): List<AiMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(entity: AiMessageEntity)
+
+    @Query("DELETE FROM ai_messages WHERE conversationId = :conversationId")
+    suspend fun deleteMessagesForConversation(conversationId: String)
+
+    @Query("DELETE FROM ai_messages WHERE id = :messageId")
+    suspend fun deleteMessage(messageId: String)
+
+    @Transaction
+    suspend fun deleteConversationWithMessages(conversationId: String) {
+        deleteMessagesForConversation(conversationId)
+        deleteConversation(conversationId)
+    }
+}
+
+@Dao
+interface AiPluginDao {
+    @Query("SELECT * FROM ai_plugin_states ORDER BY isBuiltIn DESC, displayName ASC")
+    fun observePluginStates(): Flow<List<AiPluginStateEntity>>
+
+    @Query("SELECT * FROM ai_plugin_states ORDER BY isBuiltIn DESC, displayName ASC")
+    suspend fun getPluginStatesSync(): List<AiPluginStateEntity>
+
+    @Query("SELECT * FROM ai_plugin_states WHERE pluginId = :pluginId LIMIT 1")
+    suspend fun getPluginState(pluginId: String): AiPluginStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPluginState(entity: AiPluginStateEntity)
+
+    @Query("DELETE FROM ai_plugin_states WHERE pluginId = :pluginId")
+    suspend fun deletePluginState(pluginId: String)
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -322,9 +431,12 @@ interface BackupDao {
         TrackMetadataOverrideEntity::class,
         CustomOrderEntity::class,
         BackupTrackStateEntity::class,
-        BackupRunStateEntity::class
+        BackupRunStateEntity::class,
+        AiConversationEntity::class,
+        AiMessageEntity::class,
+        AiPluginStateEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -335,6 +447,8 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun libraryConfigDao(): LibraryConfigDao
     abstract fun customOrderDao(): CustomOrderDao
     abstract fun backupDao(): BackupDao
+    abstract fun aiChatDao(): AiChatDao
+    abstract fun aiPluginDao(): AiPluginDao
 
     companion object {
         @Volatile
@@ -403,6 +517,66 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_conversations (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        isPinned INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_ai_conversations_updatedAt ON ai_conversations(updatedAt)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_messages (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        conversationId TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        timestampMs INTEGER NOT NULL,
+                        isError INTEGER NOT NULL,
+                        modelId TEXT,
+                        toolSummaries TEXT,
+                        orderIndex INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_ai_messages_conversationId ON ai_messages(conversationId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_ai_messages_conversationId_orderIndex ON ai_messages(conversationId, orderIndex)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_plugin_states (
+                        pluginId TEXT NOT NULL PRIMARY KEY,
+                        displayName TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        transportType TEXT NOT NULL,
+                        endpointUrl TEXT NOT NULL,
+                        authMode TEXT NOT NULL,
+                        isBuiltIn INTEGER NOT NULL,
+                        isConnected INTEGER NOT NULL,
+                        isEnabled INTEGER NOT NULL,
+                        accountLabel TEXT,
+                        lastError TEXT,
+                        discoveredToolsJson TEXT,
+                        requestedPermissionsJson TEXT,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -410,7 +584,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_player.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
