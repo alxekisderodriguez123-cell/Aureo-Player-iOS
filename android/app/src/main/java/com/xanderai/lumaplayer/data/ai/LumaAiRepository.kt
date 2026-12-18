@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class LumaAiRepository(
     context: Context,
@@ -30,6 +31,7 @@ class LumaAiRepository(
 ) {
     private val appContext = context.applicationContext
     private val chatDao = database.aiChatDao()
+    private val diagnosticsStore = LumaAiDiagnosticsStore(appContext)
 
     val pluginManager = LumaPluginManager(appContext, database.aiPluginDao())
     private val toolExecutor = LumaNativeToolExecutor(
@@ -45,6 +47,7 @@ class LumaAiRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeGenerationJob: Job? = null
+    private val generationSeq = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(LumaAiUiState())
     val uiState: StateFlow<LumaAiUiState> = _uiState.asStateFlow()
@@ -56,6 +59,17 @@ class LumaAiRepository(
     private var initializedConversations = false
 
     init {
+        scope.launch {
+            val (savedErrors, savedConnTest) = withContext(Dispatchers.IO) {
+                diagnosticsStore.loadErrorLogs() to diagnosticsStore.loadLastConnectionTest()
+            }
+            _uiState.update {
+                it.copy(
+                    diagnosticLogs = savedErrors,
+                    lastConnectionTest = savedConnTest
+                )
+            }
+        }
         scope.launch {
             pluginManager.plugins.collect { pluginList ->
                 _uiState.update { it.copy(plugins = pluginList) }
@@ -83,7 +97,74 @@ class LumaAiRepository(
         scope.launch {
             pluginManager.ensureCatalogSeeded()
             ensureConversationsLoaded()
+            if (ready) {
+                val status = withContext(Dispatchers.IO) { service.probeAppCheckStatus() }
+                _uiState.update { it.copy(liveAppCheckStatus = status) }
+            }
         }
+    }
+
+    fun refreshAppCheckStatus() {
+        scope.launch {
+            val ready = service.ensureInitialized()
+            val status = if (ready) {
+                withContext(Dispatchers.IO) { service.probeAppCheckStatus() }
+            } else {
+                "NO_FIREBASE_APP"
+            }
+            _uiState.update {
+                it.copy(
+                    isFirebaseConfigured = ready,
+                    liveAppCheckStatus = status
+                )
+            }
+        }
+    }
+
+    fun runConnectionTest() {
+        if (_uiState.value.isRunningConnectionTest || _uiState.value.isGenerating) return
+        _uiState.update { it.copy(isRunningConnectionTest = true) }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                service.testConnection()
+            }
+            val savedTest = withContext(Dispatchers.IO) {
+                diagnosticsStore.saveLastConnectionTest(result)
+            }
+            val updatedLogs = if (!result.succeeded) {
+                withContext(Dispatchers.IO) {
+                    diagnosticsStore.appendErrorRecord(result)
+                }
+            } else {
+                _uiState.value.diagnosticLogs
+            }
+            _uiState.update { current ->
+                current.copy(
+                    isRunningConnectionTest = false,
+                    lastConnectionTest = savedTest,
+                    liveAppCheckStatus = savedTest.appCheckStatus,
+                    diagnosticLogs = updatedLogs,
+                    isFirebaseConfigured = if (savedTest.succeeded) true else current.isFirebaseConfigured
+                )
+            }
+        }
+    }
+
+    fun clearDiagnosticLogs() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                diagnosticsStore.clearErrorLogs()
+            }
+            _uiState.update { it.copy(diagnosticLogs = emptyList()) }
+        }
+    }
+
+    fun buildDiagnosticReport(): String {
+        val snapshot = _uiState.value
+        return diagnosticsStore.formatFullReport(
+            uiState = snapshot,
+            liveAppCheckStatus = snapshot.liveAppCheckStatus
+        )
     }
 
     fun updateInputDraft(draft: String) {
@@ -109,7 +190,11 @@ class LumaAiRepository(
     }
 
     fun createNewConversation() {
+        val previousId = _uiState.value.activeConversationId
         cancelActiveGenerationInternal()
+        if (previousId.isNotBlank()) {
+            service.invalidateConversationSession(previousId)
+        }
         scope.launch {
             val convId = withContext(Dispatchers.IO) {
                 createFreshConversationInDb()
@@ -143,6 +228,7 @@ class LumaAiRepository(
         if (conversationId == _uiState.value.activeConversationId) {
             cancelActiveGenerationInternal()
         }
+        service.invalidateConversationSession(conversationId)
         scope.launch {
             val nextConvId = withContext(Dispatchers.IO) {
                 chatDao.deleteConversationWithMessages(conversationId)
@@ -163,12 +249,34 @@ class LumaAiRepository(
 
     fun stopGeneration() {
         if (!_uiState.value.isGenerating) return
+        val activeConvId = _uiState.value.activeConversationId
         cancelActiveGenerationInternal()
-        _uiState.update {
-            it.copy(
+        if (activeConvId.isNotBlank()) {
+            service.invalidateConversationSession(activeConvId)
+        }
+        var stoppedPartialToPersist: LumaAiMessage? = null
+        _uiState.update { current ->
+            val updatedMessages = current.messages.mapNotNull { msg ->
+                if (!msg.isStreaming) {
+                    msg
+                } else if (msg.text.isBlank()) {
+                    null
+                } else {
+                    msg.copy(isStreaming = false).also { stoppedPartialToPersist = it }
+                }
+            }
+            current.copy(
+                messages = updatedMessages,
                 isGenerating = false,
                 generationStatusLabel = "Luma está pensando"
             )
+        }
+        stoppedPartialToPersist?.let { partialMsg ->
+            scope.launch(Dispatchers.IO) {
+                val idx = chatDao.getMessagesSync(partialMsg.conversationId).size
+                chatDao.upsertMessage(messageToEntity(partialMsg, idx))
+                chatDao.touchConversation(partialMsg.conversationId, partialMsg.timestampMs)
+            }
         }
     }
 
@@ -179,12 +287,26 @@ class LumaAiRepository(
         val prompt = (overrideText ?: stateSnapshot.inputDraft).trim()
         if (prompt.isEmpty()) return
 
+        // Marcar generación activa de inmediato para evitar envíos duplicados ante toques rápidos
+        val myGenId = generationSeq.incrementAndGet()
+        _uiState.update { current ->
+            current.copy(
+                inputDraft = if (overrideText == null) "" else current.inputDraft,
+                isGenerating = true,
+                generationStatusLabel = "Luma está pensando",
+                errorMessage = null,
+                lastFailedPrompt = null
+            )
+        }
+
         scope.launch {
             ensureConversationsLoaded()
+            if (generationSeq.get() != myGenId) return@launch
+
             val convId = _uiState.value.activeConversationId.ifBlank {
                 withContext(Dispatchers.IO) { createFreshConversationInDb() }
             }
-            val currentMessages = _uiState.value.messages
+            val currentMessages = _uiState.value.messages.filterNot { it.isStreaming }
             val priorForGemini = currentMessages.toList()
 
             val userMessage = LumaAiMessage(
@@ -209,20 +331,18 @@ class LumaAiRepository(
                 }
             }
 
+            if (generationSeq.get() != myGenId) return@launch
+
             _uiState.update { current ->
                 current.copy(
                     activeConversationId = convId,
                     activeConversationTitle = autoTitle,
-                    messages = current.messages + userMessage,
-                    inputDraft = if (overrideText == null) "" else current.inputDraft,
-                    isGenerating = true,
-                    generationStatusLabel = "Luma está pensando",
-                    errorMessage = null,
-                    lastFailedPrompt = null
+                    messages = current.messages.filterNot { it.isStreaming } + userMessage
                 )
             }
 
             performSend(
+                generationId = myGenId,
                 conversationId = convId,
                 priorMessages = priorForGemini,
                 prompt = prompt
@@ -238,7 +358,19 @@ class LumaAiRepository(
         val convId = stateSnapshot.activeConversationId
         if (convId.isBlank()) return
 
+        val myGenId = generationSeq.incrementAndGet()
+        _uiState.update { current ->
+            current.copy(
+                isGenerating = true,
+                generationStatusLabel = "Reintentando consulta",
+                errorMessage = null,
+                lastFailedPrompt = null
+            )
+        }
+
         scope.launch {
+            if (generationSeq.get() != myGenId) return@launch
+
             val lastErr = _uiState.value.messages.lastOrNull()?.takeIf { it.isError }
             if (lastErr != null) {
                 withContext(Dispatchers.IO) {
@@ -249,7 +381,8 @@ class LumaAiRepository(
                 _uiState.value.messages.dropLast(1)
             } else {
                 _uiState.value.messages
-            }
+            }.filterNot { it.isStreaming }
+
             // No duplicar el último mensaje del usuario en el historial previo para Gemini
             val priorForGemini = if (remainingMessages.lastOrNull()?.role == LumaAiRole.USER) {
                 remainingMessages.dropLast(1)
@@ -257,17 +390,14 @@ class LumaAiRepository(
                 remainingMessages
             }
 
+            service.invalidateConversationSession(convId)
+
             _uiState.update { current ->
-                current.copy(
-                    messages = remainingMessages,
-                    isGenerating = true,
-                    generationStatusLabel = "Reintentando consulta",
-                    errorMessage = null,
-                    lastFailedPrompt = null
-                )
+                current.copy(messages = remainingMessages)
             }
 
             performSend(
+                generationId = myGenId,
                 conversationId = convId,
                 priorMessages = priorForGemini,
                 prompt = failedPrompt
@@ -294,6 +424,9 @@ class LumaAiRepository(
         val pending = _uiState.value.pendingPluginConfirmation ?: return
         if (_uiState.value.isGenerating) return
 
+        val myGenId = generationSeq.incrementAndGet()
+        val streamingMsgId = "stream_${UUID.randomUUID()}"
+
         _uiState.update {
             it.copy(
                 pendingPluginConfirmation = null,
@@ -307,11 +440,28 @@ class LumaAiRepository(
             try {
                 val outcome = toolExecutor.executeConfirmedPluginCall(pending)
                 val convId = pending.conversationId
-                val prior = _uiState.value.messages.toList()
-                val summaryResult = service.summarizeConfirmedPluginExecution(prior, pending, outcome)
+                val prior = _uiState.value.messages.filterNot { it.isStreaming }
+                val summaryResult = service.summarizeConfirmedPluginExecution(
+                    conversationId = convId,
+                    priorMessages = prior,
+                    confirmation = pending,
+                    outcome = outcome,
+                    onPartialText = { accumulatedText, firstTokenMs ->
+                        if (generationSeq.get() != myGenId) return@summarizeConfirmedPluginExecution
+                        applyStreamingChunk(
+                            conversationId = convId,
+                            streamingMsgId = streamingMsgId,
+                            accumulatedText = accumulatedText,
+                            firstTokenMs = firstTokenMs
+                        )
+                    }
+                )
+
+                if (generationSeq.get() != myGenId) return@launch
 
                 val assistantMsg = when (summaryResult) {
                     is LumaAiGenerationResult.Success -> LumaAiMessage(
+                        id = streamingMsgId,
                         conversationId = convId,
                         role = LumaAiRole.ASSISTANT,
                         text = summaryResult.replyText,
@@ -332,23 +482,44 @@ class LumaAiRepository(
                     chatDao.touchConversation(convId, assistantMsg.timestampMs)
                 }
 
+                val updatedLogs = if (summaryResult is LumaAiGenerationResult.Failure && summaryResult.diagnostic != null) {
+                    withContext(Dispatchers.IO) {
+                        diagnosticsStore.appendErrorRecord(summaryResult.diagnostic)
+                    }
+                } else {
+                    _uiState.value.diagnosticLogs
+                }
+
                 _uiState.update { current ->
                     val mergedAudio = (current.playableExternalAudios + outcome.playableAudios)
                         .distinctBy { it.audioUrl }
                         .takeLast(10)
+                    val updatedMessages = if (current.activeConversationId == convId) {
+                        val withoutTransient = current.messages.filterNot { it.id == streamingMsgId }
+                        withoutTransient + assistantMsg
+                    } else current.messages
                     current.copy(
-                        messages = if (current.activeConversationId == convId) current.messages + assistantMsg else current.messages,
+                        messages = updatedMessages,
                         isGenerating = false,
                         generationStatusLabel = "Luma está pensando",
-                        playableExternalAudios = mergedAudio
+                        playableExternalAudios = mergedAudio,
+                        diagnosticLogs = updatedLogs,
+                        lastResponseDurationMs = (summaryResult as? LumaAiGenerationResult.Success)?.elapsedMs
+                            ?: current.lastResponseDurationMs,
+                        lastFirstTokenMs = (summaryResult as? LumaAiGenerationResult.Success)?.firstTokenMs
+                            ?: current.lastFirstTokenMs
                     )
                 }
             } catch (_: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        isGenerating = false,
-                        generationStatusLabel = "Luma está pensando"
-                    )
+                if (generationSeq.get() == myGenId) {
+                    _uiState.update { current ->
+                        current.copy(
+                            messages = current.messages.filterNot { it.id == streamingMsgId && it.text.isBlank() }
+                                .map { if (it.id == streamingMsgId) it.copy(isStreaming = false) else it },
+                            isGenerating = false,
+                            generationStatusLabel = "Luma está pensando"
+                        )
+                    }
                 }
             }
         }
@@ -364,10 +535,12 @@ class LumaAiRepository(
     }
 
     private fun performSend(
+        generationId: Long,
         conversationId: String,
         priorMessages: List<LumaAiMessage>,
         prompt: String
     ) {
+        val streamingMsgId = "stream_${UUID.randomUUID()}"
         activeGenerationJob?.cancel()
         activeGenerationJob = scope.launch {
             try {
@@ -376,20 +549,34 @@ class LumaAiRepository(
                     priorMessages = priorMessages,
                     userText = prompt,
                     onStatusUpdate = { statusLabel ->
+                        if (generationSeq.get() != generationId) return@sendMessage
                         _uiState.update {
                             if (it.activeConversationId == conversationId && it.isGenerating) {
                                 it.copy(generationStatusLabel = statusLabel)
                             } else it
                         }
+                    },
+                    onPartialText = { accumulatedText, firstTokenMs ->
+                        if (generationSeq.get() != generationId) return@sendMessage
+                        applyStreamingChunk(
+                            conversationId = conversationId,
+                            streamingMsgId = streamingMsgId,
+                            accumulatedText = accumulatedText,
+                            firstTokenMs = firstTokenMs
+                        )
                     }
                 )
+
+                if (generationSeq.get() != generationId) return@launch
 
                 when (result) {
                     is LumaAiGenerationResult.Success -> {
                         val replyMessage = LumaAiMessage(
+                            id = streamingMsgId,
                             conversationId = conversationId,
                             role = LumaAiRole.ASSISTANT,
                             text = result.replyText,
+                            isStreaming = false,
                             modelId = result.modelId,
                             toolSummaries = result.toolSummaries
                         )
@@ -402,15 +589,20 @@ class LumaAiRepository(
                             val mergedAudios = (current.playableExternalAudios + result.playableAudios)
                                 .distinctBy { it.audioUrl }
                                 .takeLast(10)
+                            val updatedMessages = if (current.activeConversationId == conversationId) {
+                                val withoutTransient = current.messages.filterNot { it.id == streamingMsgId }
+                                withoutTransient + replyMessage
+                            } else current.messages
+
                             current.copy(
-                                messages = if (current.activeConversationId == conversationId) {
-                                    current.messages + replyMessage
-                                } else current.messages,
+                                messages = updatedMessages,
                                 isGenerating = false,
                                 generationStatusLabel = "Luma está pensando",
                                 isFirebaseConfigured = true,
                                 errorMessage = null,
                                 lastFailedPrompt = null,
+                                lastResponseDurationMs = result.elapsedMs,
+                                lastFirstTokenMs = result.firstTokenMs ?: current.lastFirstTokenMs,
                                 pendingTrackDeletion = result.pendingTrackDeletion ?: current.pendingTrackDeletion,
                                 pendingPluginConfirmation = result.pendingPluginConfirmation ?: current.pendingPluginConfirmation,
                                 playableExternalAudios = mergedAudios
@@ -430,38 +622,84 @@ class LumaAiRepository(
                             chatDao.upsertMessage(messageToEntity(errorBubble, idx))
                             chatDao.touchConversation(conversationId, errorBubble.timestampMs)
                         }
-                        _uiState.update { current ->
-                            val updatedLogs = if (result.diagnostic != null) {
-                                (current.diagnosticLogs + result.diagnostic).takeLast(20)
-                            } else {
-                                current.diagnosticLogs
+                        val persistedLogs = if (result.diagnostic != null) {
+                            withContext(Dispatchers.IO) {
+                                diagnosticsStore.appendErrorRecord(result.diagnostic)
                             }
+                        } else {
+                            _uiState.value.diagnosticLogs
+                        }
+                        _uiState.update { current ->
+                            val updatedMessages = if (current.activeConversationId == conversationId) {
+                                current.messages.filterNot { it.id == streamingMsgId } + errorBubble
+                            } else current.messages
                             current.copy(
-                                messages = if (current.activeConversationId == conversationId) {
-                                    current.messages + errorBubble
-                                } else current.messages,
+                                messages = updatedMessages,
                                 isGenerating = false,
                                 generationStatusLabel = "Luma está pensando",
                                 isFirebaseConfigured = if (result.isConfigurationIssue) false else current.isFirebaseConfigured,
                                 errorMessage = result.userMessage,
                                 lastFailedPrompt = prompt,
-                                diagnosticLogs = updatedLogs
+                                diagnosticLogs = persistedLogs,
+                                liveAppCheckStatus = result.diagnostic?.appCheckStatus ?: current.liveAppCheckStatus
                             )
                         }
                     }
                 }
             } catch (_: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        isGenerating = false,
-                        generationStatusLabel = "Luma está pensando"
-                    )
+                if (generationSeq.get() == generationId) {
+                    _uiState.update { current ->
+                        current.copy(
+                            messages = current.messages
+                                .filterNot { it.id == streamingMsgId && it.text.isBlank() }
+                                .map { if (it.id == streamingMsgId) it.copy(isStreaming = false) else it },
+                            isGenerating = false,
+                            generationStatusLabel = "Luma está pensando"
+                        )
+                    }
                 }
             }
         }
     }
 
+    private fun applyStreamingChunk(
+        conversationId: String,
+        streamingMsgId: String,
+        accumulatedText: String,
+        firstTokenMs: Long?
+    ) {
+        if (accumulatedText.isEmpty()) return
+        _uiState.update { current ->
+            if (current.activeConversationId != conversationId || !current.isGenerating) {
+                return@update current
+            }
+            val existingIdx = current.messages.indexOfFirst { it.id == streamingMsgId }
+            val updatedList = if (existingIdx >= 0) {
+                current.messages.toMutableList().apply {
+                    this[existingIdx] = this[existingIdx].copy(
+                        text = accumulatedText,
+                        isStreaming = true
+                    )
+                }
+            } else {
+                current.messages + LumaAiMessage(
+                    id = streamingMsgId,
+                    conversationId = conversationId,
+                    role = LumaAiRole.ASSISTANT,
+                    text = accumulatedText,
+                    isStreaming = true,
+                    modelId = service.modelId
+                )
+            }
+            current.copy(
+                messages = updatedList,
+                lastFirstTokenMs = firstTokenMs ?: current.lastFirstTokenMs
+            )
+        }
+    }
+
     private fun cancelActiveGenerationInternal() {
+        generationSeq.incrementAndGet()
         activeGenerationJob?.cancel()
         activeGenerationJob = null
     }
@@ -627,3 +865,4 @@ class LumaAiRepository(
         )
     }
 }
+

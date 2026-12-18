@@ -33,6 +33,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 data class ToolEnvironmentSnapshot(
+    val signature: String,
     val tools: List<Tool>,
     val pluginToolRouting: Map<String, Pair<String, String>>,
     val audioPermissionGranted: Boolean,
@@ -58,6 +59,10 @@ class LumaNativeToolExecutor(
     private val pluginManager: LumaPluginManager
 ) {
     private val appContext = context.applicationContext
+    private val nativeDeclarations: List<FunctionDeclaration> by lazy { buildNativeDeclarations() }
+
+    @Volatile
+    private var cachedSnapshot: ToolEnvironmentSnapshot? = null
 
     fun hasAudioReadPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -87,15 +92,30 @@ class LumaNativeToolExecutor(
         }
     }
 
-    suspend fun buildToolEnvironment(): ToolEnvironmentSnapshot {
-        val declarations = mutableListOf<FunctionDeclaration>()
-        declarations.addAll(buildNativeDeclarations())
+    suspend fun buildToolEnvironment(forceRefresh: Boolean = false): ToolEnvironmentSnapshot {
+        val audioPerm = hasAudioReadPermission()
+        val videoPerm = hasVideoReadPermission()
+        val trackCount = mediaRepository.audioTracks.value.size
+        val playlistCount = runCatching { mediaRepository.playlistsFlow.first().size }.getOrDefault(0)
 
-        val pluginRouting = linkedMapOf<String, Pair<String, String>>()
         val allPlugins = pluginManager.plugins.value
         val activePlugins = allPlugins.filter { it.isConnected && it.isEnabled }
         val inactivePlugins = allPlugins.filter { !it.isConnected || !it.isEnabled }
 
+        val pluginKey = allPlugins.joinToString(";") { p ->
+            "${p.pluginId}:${p.isConnected}:${p.isEnabled}:${p.updatedAt}:${p.discoveredTools.size}"
+        }
+        val signature = "a=$audioPerm|v=$videoPerm|t=$trackCount|pl=$playlistCount|p=$pluginKey"
+
+        val existing = cachedSnapshot
+        if (!forceRefresh && existing != null && existing.signature == signature) {
+            return existing
+        }
+
+        val declarations = ArrayList<FunctionDeclaration>(nativeDeclarations.size + activePlugins.sumOf { it.discoveredTools.size })
+        declarations.addAll(nativeDeclarations)
+
+        val pluginRouting = linkedMapOf<String, Pair<String, String>>()
         activePlugins.forEach { plugin ->
             plugin.discoveredTools.forEach { tool ->
                 val geminiName = makeSafeGeminiFunctionName(
@@ -112,19 +132,17 @@ class LumaNativeToolExecutor(
             }
         }
 
-        val trackCount = mediaRepository.audioTracks.value.size
-        val playlistCount = runCatching { mediaRepository.playlistsFlow.first().size }.getOrDefault(0)
-
         return ToolEnvironmentSnapshot(
+            signature = signature,
             tools = listOf(Tool.functionDeclarations(declarations)),
             pluginToolRouting = pluginRouting,
-            audioPermissionGranted = hasAudioReadPermission(),
-            videoPermissionGranted = hasVideoReadPermission(),
+            audioPermissionGranted = audioPerm,
+            videoPermissionGranted = videoPerm,
             trackCount = trackCount,
             playlistCount = playlistCount,
             connectedPlugins = activePlugins,
             disconnectedPlugins = inactivePlugins
-        )
+        ).also { cachedSnapshot = it }
     }
 
     suspend fun executeCall(

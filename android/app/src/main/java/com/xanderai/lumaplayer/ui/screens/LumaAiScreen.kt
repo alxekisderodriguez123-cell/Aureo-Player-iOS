@@ -45,6 +45,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
@@ -53,11 +56,13 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,19 +86,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xanderai.lumaplayer.BuildConfig
 import com.xanderai.lumaplayer.data.ai.LumaAiConstants
 import com.xanderai.lumaplayer.data.ai.LumaAiConversation
+import com.xanderai.lumaplayer.data.ai.LumaAiDiagnosticRecord
 import com.xanderai.lumaplayer.data.ai.LumaAiMessage
 import com.xanderai.lumaplayer.data.ai.LumaAiRepository
 import com.xanderai.lumaplayer.data.ai.LumaAiRole
+import com.xanderai.lumaplayer.data.ai.LumaAppCheckInstaller
 import com.xanderai.lumaplayer.data.ai.LumaPlayableExternalAudio
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
@@ -103,6 +114,7 @@ import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -139,12 +151,19 @@ fun LumaAiScreen(
     val dateFormatter = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
 
     var showChatsSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<LumaAiConversation?>(null) }
 
     val connectedPluginsCount = remember(uiState.plugins) {
         uiState.plugins.count { it.isConnected && it.isEnabled }
+    }
+    val hasActiveStreamingBubble = remember(uiState.messages) {
+        uiState.messages.any { it.isStreaming }
+    }
+    val hasDiagnosticAlerts = remember(uiState.diagnosticLogs, uiState.lastConnectionTest) {
+        uiState.diagnosticLogs.isNotEmpty() || uiState.lastConnectionTest?.succeeded == false
     }
 
     val isNearBottom by remember {
@@ -163,12 +182,19 @@ fun LumaAiScreen(
         repository.initialize()
     }
 
-    // Smart auto-scroll: solo bajar si estamos cerca del final o el último mensaje es del usuario recién enviado
-    LaunchedEffect(uiState.messages.size, uiState.activeConversationId) {
-        val total = uiState.messages.size + if (uiState.isGenerating) 1 else 0
+    val lastMessageLength = uiState.messages.lastOrNull()?.text?.length ?: 0
+
+    // Smart auto-scroll: acompañar streaming si el usuario está cerca del final o acaba de enviar un mensaje
+    LaunchedEffect(uiState.messages.size, uiState.activeConversationId, lastMessageLength) {
+        val showThinkingRow = uiState.isGenerating && !hasActiveStreamingBubble
+        val total = uiState.messages.size + if (showThinkingRow) 1 else 0
         val lastIsUser = uiState.messages.lastOrNull()?.role == LumaAiRole.USER
         if (total > 0 && (isNearBottom || lastIsUser)) {
-            listState.animateScrollToItem(total - 1)
+            if (hasActiveStreamingBubble) {
+                listState.scrollToItem(total - 1)
+            } else {
+                listState.animateScrollToItem(total - 1)
+            }
         }
     }
 
@@ -307,6 +333,32 @@ fun LumaAiScreen(
                     }
                 }
             }
+
+            Box {
+                IconButton(
+                    onClick = {
+                        haptics.tick()
+                        repository.refreshAppCheckStatus()
+                        showDiagnosticsSheet = true
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BugReport,
+                        contentDescription = "Diagnóstico de Luma AI",
+                        tint = if (hasDiagnosticAlerts) palette.danger else palette.textSecondary
+                    )
+                }
+                if (hasDiagnosticAlerts) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.danger)
+                    )
+                }
+            }
         }
 
         // Configuration notice when Firebase config isn't bundled yet
@@ -372,6 +424,11 @@ fun LumaAiScreen(
                         onRetry = {
                             haptics.tick()
                             repository.retryLastFailedMessage()
+                        },
+                        onOpenDiagnostics = {
+                            haptics.tick()
+                            repository.refreshAppCheckStatus()
+                            showDiagnosticsSheet = true
                         }
                     )
 
@@ -407,7 +464,7 @@ fun LumaAiScreen(
                     }
                 }
 
-                if (uiState.isGenerating) {
+                if (uiState.isGenerating && !hasActiveStreamingBubble) {
                     item(key = "luma_ai_typing_indicator", contentType = "typing") {
                         LumaAiGeneratingBubble(
                             statusLabel = uiState.generationStatusLabel,
@@ -779,6 +836,17 @@ fun LumaAiScreen(
         }
     }
 
+    if (showDiagnosticsSheet) {
+        LumaAiDiagnosticsSheet(
+            uiState = uiState,
+            onDismiss = { showDiagnosticsSheet = false },
+            onTestConnection = { repository.runConnectionTest() },
+            onRefreshAppCheck = { repository.refreshAppCheckStatus() },
+            onClearHistory = { repository.clearDiagnosticLogs() },
+            onBuildReport = { repository.buildDiagnosticReport() }
+        )
+    }
+
     // Rename Chat Dialog
     renameTarget?.let { target ->
         AlertDialog(
@@ -953,7 +1021,8 @@ private fun LumaAiMessageBubble(
     message: LumaAiMessage,
     timeText: String,
     canRetry: Boolean,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onOpenDiagnostics: () -> Unit
 ) {
     val palette = LocalLumaPalette.current
     val isUser = message.role == LumaAiRole.USER
@@ -1031,7 +1100,11 @@ private fun LumaAiMessageBubble(
                             LumaAiLogoMark(size = 18.dp, glowPhase = 0.5f)
                         }
                         Text(
-                            text = if (message.isError) "No se pudo completar" else LumaAiConstants.ASSISTANT_NAME,
+                            text = when {
+                                message.isError -> "No se pudo completar"
+                                message.isStreaming -> "${LumaAiConstants.ASSISTANT_NAME} · Escribiendo…"
+                                else -> LumaAiConstants.ASSISTANT_NAME
+                            },
                             color = if (message.isError) palette.danger else palette.accentSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1074,26 +1147,400 @@ private fun LumaAiMessageBubble(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = message.text,
+                        text = if (message.isStreaming) "${message.text} ▍" else message.text,
                         color = palette.textPrimary,
                         fontSize = 14.sp,
                         lineHeight = 20.sp
                     )
-                    if (canRetry) {
+                    if (message.isError) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        TextButton(
-                            onClick = onRetry,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (canRetry) {
+                                TextButton(
+                                    onClick = onRetry,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "Reintentar",
+                                        color = palette.accentSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = onOpenDiagnostics,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Ver diagnóstico",
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LumaAiDiagnosticsSheet(
+    uiState: com.xanderai.lumaplayer.data.ai.LumaAiUiState,
+    onDismiss: () -> Unit,
+    onTestConnection: () -> Unit,
+    onRefreshAppCheck: () -> Unit,
+    onClearHistory: () -> Unit,
+    onBuildReport: () -> String
+) {
+    val palette = LocalLumaPalette.current
+    val clipboard = LocalClipboardManager.current
+    val dateTimeFormatter = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()) }
+    var copiedReport by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedReport) {
+        if (copiedReport) {
+            delay(2200)
+            copiedReport = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.backgroundMid
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Diagnóstico de Luma AI",
+                        color = palette.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Registro técnico saneado (sin tokens ni contenido privado)",
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                if (uiState.diagnosticLogs.isNotEmpty()) {
+                    TextButton(onClick = onClearHistory) {
+                        Text("Limpiar", color = palette.danger, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Resumen de configuración y latencia actual
+            LiquidGlassCard(
+                tier = LumaGlassTier.CARD,
+                cornerRadius = 16.dp,
+                enableBackdropBlur = false,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Modelo: ${uiState.activeModelId} · Thinking: LOW · Variante: ${BuildConfig.BUILD_TYPE}",
+                        color = palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "App Check (${LumaAppCheckInstaller.providerName}): ${uiState.liveAppCheckStatus ?: "Verificando…"}",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onRefreshAppCheck,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Actualizar estado App Check",
+                                tint = palette.accentSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    if (uiState.lastResponseDurationMs != null || uiState.lastFirstTokenMs != null) {
+                        Text(
+                            text = "Última respuesta OK: ${uiState.lastResponseDurationMs ?: "-"} ms · Primer fragmento: ${uiState.lastFirstTokenMs ?: "-"} ms",
+                            color = palette.accentSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // Botones de acción: Probar conexión + Copiar informe
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onTestConnection,
+                    enabled = !uiState.isRunningConnectionTest && !uiState.isGenerating,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accentPrimary,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    if (uiState.isRunningConnectionTest) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Probando…", fontSize = 12.sp)
+                    } else {
+                        Text("Probar conexión", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(onBuildReport()))
+                        copiedReport = true
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.glassSurfaceStrong,
+                        contentColor = palette.textPrimary
+                    ),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copiedReport) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (copiedReport) "Informe copiado" else "Copiar informe",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Contenido desplazable: Prueba de conexión + Último error + Historial (máx 20)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(350.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                uiState.lastConnectionTest?.let { testRec ->
+                    item(key = "conn_test_card") {
+                        DiagnosticRecordCard(
+                            title = if (testRec.succeeded) {
+                                "Prueba de conexión (sin herramientas): OK"
+                            } else {
+                                "Prueba de conexión (sin herramientas): ERROR"
+                            },
+                            record = testRec,
+                            formattedTime = dateTimeFormatter.format(Date(testRec.timestampMs))
+                        )
+                    }
+                }
+
+                val latestError = uiState.diagnosticLogs.firstOrNull()
+                if (latestError == null) {
+                    item(key = "no_errors_card") {
+                        LiquidGlassCard(
+                            tier = LumaGlassTier.ROW,
+                            cornerRadius = 14.dp,
+                            enableBackdropBlur = false,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Reintentar",
-                                color = palette.accentSecondary,
+                                text = "No hay errores registrados recientemente.",
+                                color = palette.textSecondary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "latest_error_header") {
+                        Text(
+                            text = "Último error registrado",
+                            color = palette.danger,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    item(key = "latest_error_${latestError.id}") {
+                        DiagnosticRecordCard(
+                            title = "${latestError.operation} · ${latestError.httpStatusCode?.let { "HTTP $it" } ?: (latestError.exceptionType?.substringAfterLast('.') ?: "Error")}",
+                            record = latestError,
+                            formattedTime = dateTimeFormatter.format(Date(latestError.timestampMs)),
+                            highlightError = true
+                        )
+                    }
+
+                    if (uiState.diagnosticLogs.size > 1) {
+                        item(key = "history_header") {
+                            Text(
+                                text = "Historial reciente (${uiState.diagnosticLogs.size}/20)",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(
+                            items = uiState.diagnosticLogs.drop(1),
+                            key = { "hist_${it.id}" }
+                        ) { rec ->
+                            DiagnosticRecordCard(
+                                title = "${rec.operation} · ${rec.httpStatusCode?.let { "HTTP $it" } ?: (rec.exceptionType?.substringAfterLast('.') ?: "Error")}",
+                                record = rec,
+                                formattedTime = dateTimeFormatter.format(Date(rec.timestampMs))
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticRecordCard(
+    title: String,
+    record: LumaAiDiagnosticRecord,
+    formattedTime: String,
+    highlightError: Boolean = false
+) {
+    val palette = LocalLumaPalette.current
+    val accent = if (record.succeeded) palette.accentSecondary else palette.danger
+
+    LiquidGlassCard(
+        tier = LumaGlassTier.ROW,
+        cornerRadius = 14.dp,
+        enableBackdropBlur = false,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (highlightError && !record.succeeded) {
+                    Modifier.border(
+                        BorderStroke(1.dp, palette.danger.copy(alpha = 0.6f)),
+                        RoundedCornerShape(14.dp)
+                    )
+                } else Modifier
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = formattedTime,
+                    color = palette.textMuted,
+                    fontSize = 10.sp
+                )
+            }
+            Text(
+                text = "Modelo: ${record.modelId} · Thinking: ${record.thinkingLevel} · Compilación: ${record.buildType}",
+                color = palette.textSecondary,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "App Check: ${record.appCheckStatus}" +
+                    (record.appCheckProvider.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""),
+                color = palette.textSecondary,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "Duración: ${record.elapsedMs} ms" +
+                    (record.firstTokenMs?.let { " · Primer fragmento: $it ms" } ?: "") +
+                    (record.httpStatusCode?.let { " · HTTP $it" } ?: ""),
+                color = palette.textMuted,
+                fontSize = 11.sp
+            )
+            record.summaryNote?.takeIf { it.isNotBlank() }?.let { note ->
+                Text(
+                    text = note,
+                    color = palette.textPrimary,
+                    fontSize = 11.sp
+                )
+            }
+            record.exceptionType?.takeIf { it.isNotBlank() }?.let { exType ->
+                Text(
+                    text = "Excepción: $exType",
+                    color = palette.textPrimary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            record.exceptionMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                Text(
+                    text = "Detalle: $msg",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            record.rootCauseType?.takeIf { it.isNotBlank() }?.let { rcType ->
+                Text(
+                    text = "Causa raíz: $rcType" +
+                        (record.rootCauseMessage?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""),
+                    color = palette.textMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
     }

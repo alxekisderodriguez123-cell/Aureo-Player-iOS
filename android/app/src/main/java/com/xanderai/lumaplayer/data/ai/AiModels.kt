@@ -34,22 +34,29 @@ data class LumaAiMessage(
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
     val isError: Boolean = false,
+    val isStreaming: Boolean = false,
     val modelId: String? = null,
     val toolSummaries: List<String> = emptyList()
 )
 
 data class LumaAiDiagnosticRecord(
+    val id: String = UUID.randomUUID().toString(),
     val timestampMs: Long = System.currentTimeMillis(),
+    val operation: String = "CHAT",
+    val succeeded: Boolean = false,
     val modelId: String,
     val thinkingLevel: String,
     val buildType: String,
+    val appCheckProvider: String = "",
     val appCheckStatus: String,
-    val exceptionType: String,
-    val exceptionMessage: String?,
-    val httpStatusCode: Int?,
-    val rootCauseType: String?,
-    val rootCauseMessage: String?,
-    val elapsedMs: Long
+    val exceptionType: String? = null,
+    val exceptionMessage: String? = null,
+    val httpStatusCode: Int? = null,
+    val rootCauseType: String? = null,
+    val rootCauseMessage: String? = null,
+    val elapsedMs: Long,
+    val firstTokenMs: Long? = null,
+    val summaryNote: String? = null
 )
 
 data class PendingTrackDeletionConfirmation(
@@ -105,6 +112,11 @@ data class LumaAiUiState(
     val errorMessage: String? = null,
     val lastFailedPrompt: String? = null,
     val diagnosticLogs: List<LumaAiDiagnosticRecord> = emptyList(),
+    val lastConnectionTest: LumaAiDiagnosticRecord? = null,
+    val isRunningConnectionTest: Boolean = false,
+    val liveAppCheckStatus: String? = null,
+    val lastResponseDurationMs: Long? = null,
+    val lastFirstTokenMs: Long? = null,
     val pendingTrackDeletion: PendingTrackDeletionConfirmation? = null,
     val pendingPluginConfirmation: PendingPluginActionConfirmation? = null,
     val plugins: List<LumaPluginRuntimeState> = emptyList(),

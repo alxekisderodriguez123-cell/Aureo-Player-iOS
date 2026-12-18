@@ -6,12 +6,16 @@ import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.Chat
+import com.google.firebase.ai.FirebaseAI
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.APINotConfiguredException
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.ContentBlockedException
 import com.google.firebase.ai.type.FirebaseAIException
+import com.google.firebase.ai.type.FunctionCallPart
+import com.google.firebase.ai.type.FunctionResponsePart
+import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.PromptBlockedException
@@ -32,6 +36,7 @@ import com.xanderai.lumaplayer.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
@@ -40,12 +45,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
 sealed interface LumaAiGenerationResult {
     data class Success(
         val replyText: String,
         val modelId: String,
+        val elapsedMs: Long,
+        val firstTokenMs: Long? = null,
         val toolSummaries: List<String> = emptyList(),
         val pendingTrackDeletion: PendingTrackDeletionConfirmation? = null,
         val pendingPluginConfirmation: PendingPluginActionConfirmation? = null,
@@ -64,11 +72,19 @@ class LumaFirebaseAiService(
     private val toolExecutor: LumaNativeToolExecutor? = null,
     val modelId: String = LumaAiConstants.DEFAULT_MODEL_ID
 ) {
+    private data class CachedChatSession(
+        val modelKey: String,
+        val syncedRelevantCount: Int,
+        val chat: Chat
+    )
+
     private companion object {
         const val TAG = "LumaAI"
-        const val REQUEST_TIMEOUT_MS = 45_000L
+        const val STREAM_REQUEST_TIMEOUT_MS = 120_000L
+        const val CONNECTION_TEST_TIMEOUT_MS = 30_000L
         const val APP_CHECK_PROBE_TIMEOUT_MS = 4_000L
         const val MAX_TOOL_ROUNDS = 8
+        const val MAX_HISTORY_MESSAGES = 24
         val CONFIGURED_THINKING_LEVEL = ThinkingLevel.LOW
 
         fun thinkingLevelLabel(level: ThinkingLevel): String = when (level) {
@@ -76,20 +92,44 @@ class LumaFirebaseAiService(
             ThinkingLevel.LOW -> "LOW"
             ThinkingLevel.MEDIUM -> "MEDIUM"
             ThinkingLevel.HIGH -> "HIGH"
-            else -> "ORDINAL_${level.ordinal}"
+            else -> level.toString()
         }
 
-        val SECRET_KEY_REGEX = Regex("""AIza[0-9A-Za-z_-]{16,}""")
-        val BEARER_REGEX = Regex("""Bearer\s+[A-Za-z0-9._-]+""", RegexOption.IGNORE_CASE)
-        val QUERY_KEY_REGEX = Regex("""([?&]key=)[^&\s]+""", RegexOption.IGNORE_CASE)
-        val HTTP_CODE_REGEX = Regex("""(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?:\s*code)?[:=\s]+)(4\d\d|5\d\d)\b""", RegexOption.IGNORE_CASE)
+        val HTTP_CODE_PRIMARY_REGEX = Regex(
+            """(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?:\s*code)?[:=\s]+|"code"\s*:\s*|code[:=\s]+)([45]\d\d)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val HTTP_CODE_BRACKET_REGEX = Regex("""[\[(]([45]\d\d)[\])]""")
+        val HTTP_CODE_SEMANTIC_REGEX = Regex(
+            """\b(400|401|403|404|408|429|500|502|503|504)\b(?:\s*(?:bad request|unauthorized|forbidden|not found|too many|internal|unavailable|timeout|error|rejected))?""",
+            RegexOption.IGNORE_CASE
+        )
+
+        val TOOL_INTENT_KEYWORDS = listOf(
+            "cancion", "canción", "canciones", "pista", "pistas", "música", "musica",
+            "álbum", "album", "artista", "artistas", "biblioteca", "reproduc",
+            "pon ", "ponme", "toca ", "suena", "sonando", "pausa", "pausar",
+            "reanuda", "reanudar", "siguiente", "anterior", "cola", "playlist",
+            "playlists", "lista", "favorit", "duplicad", "borra", "borrar",
+            "elimina", "eliminar", "estadístic", "estadistic", "permiso", "plugin",
+            "plugins", "ace", "crea ", "crear", "genera", "generar", "compon",
+            "letra", "track", "play", "pause", "skip", "queue", "song", "songs",
+            "library", "video", "vídeo", "cuántas", "cuantas", "qué tengo",
+            "que tengo", "busca", "buscar", "encuentra", "muestra", "dime qué",
+            "dime que", "escuchar", "abre "
+        )
     }
 
     private val initLock = Any()
+    private val modelCacheLock = Any()
     private val requestMutex = Mutex()
+    private val chatSessions = ConcurrentHashMap<String, CachedChatSession>()
 
     @Volatile
     private var firebaseApp: FirebaseApp? = null
+
+    @Volatile
+    private var firebaseAi: FirebaseAI? = null
 
     @Volatile
     private var appCheckInstalled = false
@@ -97,13 +137,26 @@ class LumaFirebaseAiService(
     @Volatile
     private var appCheckInstallError: String? = null
 
+    @Volatile
+    private var cachedLiteModel: GenerativeModel? = null
+
+    @Volatile
+    private var cachedToolModelEntry: Pair<String, GenerativeModel>? = null
+
+    @Volatile
+    private var cachedDiagnosticModel: GenerativeModel? = null
+
     fun ensureInitialized(): Boolean {
         synchronized(initLock) {
             val app = try {
                 FirebaseApp.getApps(context).firstOrNull()
                     ?: FirebaseApp.initializeApp(context)
             } catch (t: Throwable) {
-                Log.e(TAG, "FirebaseApp initialization failed: ${t::class.java.name}: ${sanitizeMessage(t.message)}", t)
+                Log.e(
+                    TAG,
+                    "FirebaseApp initialization failed: ${t::class.java.name}: ${LumaDiagnosticSanitizer.sanitize(t.message)}",
+                    t
+                )
                 null
             } ?: return false
 
@@ -114,14 +167,159 @@ class LumaFirebaseAiService(
                     LumaAppCheckInstaller.install(app)
                     appCheckInstalled = true
                     appCheckInstallError = null
-                    Log.i(TAG, "App Check provider installed (buildType=${BuildConfig.BUILD_TYPE})")
+                    Log.i(
+                        TAG,
+                        "App Check provider installed (provider=${LumaAppCheckInstaller.providerName}, buildType=${BuildConfig.BUILD_TYPE})"
+                    )
                 } catch (t: Throwable) {
-                    val sanitized = "${t::class.java.simpleName}: ${sanitizeMessage(t.message)}"
+                    val sanitized = "${t::class.java.simpleName}: ${LumaDiagnosticSanitizer.sanitize(t.message)}"
                     appCheckInstallError = sanitized
                     Log.e(TAG, "App Check provider installation failed: $sanitized", t)
                 }
             }
-            return true
+
+            if (firebaseAi == null) {
+                firebaseAi = runCatching {
+                    Firebase.ai(app = app, backend = GenerativeBackend.googleAI())
+                }.getOrNull()
+            }
+            return firebaseAi != null
+        }
+    }
+
+    fun invalidateConversationSession(conversationId: String) {
+        if (conversationId.isNotBlank()) {
+            chatSessions.remove(conversationId)
+        }
+    }
+
+    fun clearAllCachedSessions() {
+        chatSessions.clear()
+        synchronized(modelCacheLock) {
+            cachedToolModelEntry = null
+            cachedLiteModel = null
+        }
+    }
+
+    suspend fun probeAppCheckStatus(): String {
+        if (!ensureInitialized()) {
+            return "NO_FIREBASE_APP"
+        }
+        return probeAppCheckStatusSafely()
+    }
+
+    /**
+     * Prueba de conexión independiente de herramientas nativas y plugins MCP/REST.
+     * Verifica inicialización, obtención del token App Check y comunicación real por streaming
+     * con Firebase AI Logic.
+     */
+    suspend fun testConnection(): LumaAiDiagnosticRecord {
+        if (!ensureInitialized()) {
+            return LumaAiDiagnosticRecord(
+                operation = "CONNECTION_TEST",
+                succeeded = false,
+                modelId = modelId,
+                thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                buildType = BuildConfig.BUILD_TYPE,
+                appCheckProvider = LumaAppCheckInstaller.providerName,
+                appCheckStatus = appCheckInstallError?.let { "INSTALL_FAILED($it)" } ?: "NO_FIREBASE_APP",
+                exceptionType = "FirebaseNotInitialized",
+                exceptionMessage = "FirebaseApp o google-services.json no está disponible en esta compilación.",
+                elapsedMs = 0L,
+                summaryNote = "No se pudo inicializar Firebase AI Logic."
+            )
+        }
+
+        return requestMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val startedAtMs = SystemClock.elapsedRealtime()
+                val appCheckStatus = probeAppCheckStatusSafely()
+                var firstTokenMs: Long? = null
+                try {
+                    coroutineContext.ensureActive()
+                    val model = getOrBuildDiagnosticModel()
+                        ?: return@withContext LumaAiDiagnosticRecord(
+                            operation = "CONNECTION_TEST",
+                            succeeded = false,
+                            modelId = modelId,
+                            thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                            buildType = BuildConfig.BUILD_TYPE,
+                            appCheckProvider = LumaAppCheckInstaller.providerName,
+                            appCheckStatus = appCheckStatus,
+                            exceptionType = "ModelInitializationError",
+                            exceptionMessage = "No se pudo instanciar GenerativeModel con GenerativeBackend.googleAI().",
+                            elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                        )
+
+                    val replyBuffer = StringBuilder()
+                    model.generateContentStream("Responde únicamente con: OK").collect { chunk ->
+                        coroutineContext.ensureActive()
+                        val piece = chunk.text
+                        if (!piece.isNullOrEmpty()) {
+                            if (firstTokenMs == null) {
+                                firstTokenMs = SystemClock.elapsedRealtime() - startedAtMs
+                            }
+                            replyBuffer.append(piece)
+                        }
+                    }
+
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                    val text = replyBuffer.toString().trim()
+                    if (text.isEmpty()) {
+                        LumaAiDiagnosticRecord(
+                            operation = "CONNECTION_TEST",
+                            succeeded = false,
+                            modelId = modelId,
+                            thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                            buildType = BuildConfig.BUILD_TYPE,
+                            appCheckProvider = LumaAppCheckInstaller.providerName,
+                            appCheckStatus = appCheckStatus,
+                            exceptionType = "EmptyResponse",
+                            exceptionMessage = "El modelo respondió sin texto durante la prueba.",
+                            elapsedMs = elapsedMs,
+                            firstTokenMs = firstTokenMs
+                        )
+                    } else {
+                        LumaAiDiagnosticRecord(
+                            operation = "CONNECTION_TEST",
+                            succeeded = true,
+                            modelId = modelId,
+                            thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                            buildType = BuildConfig.BUILD_TYPE,
+                            appCheckProvider = LumaAppCheckInstaller.providerName,
+                            appCheckStatus = appCheckStatus,
+                            elapsedMs = elapsedMs,
+                            firstTokenMs = firstTokenMs,
+                            summaryNote = "Conexión verificada (streaming activo, respuesta: «${text.take(40)}»)."
+                        )
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    val failure = handleFailure(
+                        operation = "CONNECTION_TEST",
+                        throwable = t,
+                        startedAtMs = startedAtMs,
+                        firstTokenMs = firstTokenMs,
+                        userMessage = classifyUserFailureMessage(t),
+                        isConfigurationIssue = isLikelyConfigurationError(t),
+                        preProbedAppCheckStatus = appCheckStatus
+                    )
+                    failure.diagnostic ?: LumaAiDiagnosticRecord(
+                        operation = "CONNECTION_TEST",
+                        succeeded = false,
+                        modelId = modelId,
+                        thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                        buildType = BuildConfig.BUILD_TYPE,
+                        appCheckProvider = LumaAppCheckInstaller.providerName,
+                        appCheckStatus = appCheckStatus,
+                        exceptionType = t::class.java.name,
+                        exceptionMessage = LumaDiagnosticSanitizer.sanitize(t.message),
+                        elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
+                        firstTokenMs = firstTokenMs
+                    )
+                }
+            }
         }
     }
 
@@ -129,7 +327,8 @@ class LumaFirebaseAiService(
         conversationId: String,
         priorMessages: List<LumaAiMessage>,
         userText: String,
-        onStatusUpdate: (String) -> Unit = {}
+        onStatusUpdate: (String) -> Unit = {},
+        onPartialText: (accumulatedText: String, firstTokenMs: Long?) -> Unit = { _, _ -> }
     ): LumaAiGenerationResult {
         val cleanPrompt = userText.trim()
         if (cleanPrompt.isEmpty()) {
@@ -137,46 +336,85 @@ class LumaFirebaseAiService(
         }
 
         if (!ensureInitialized()) {
+            val diag = LumaAiDiagnosticRecord(
+                operation = "CHAT_STREAM",
+                succeeded = false,
+                modelId = modelId,
+                thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
+                buildType = BuildConfig.BUILD_TYPE,
+                appCheckProvider = LumaAppCheckInstaller.providerName,
+                appCheckStatus = appCheckInstallError?.let { "INSTALL_FAILED($it)" } ?: "NO_FIREBASE_APP",
+                exceptionType = "FirebaseNotInitialized",
+                exceptionMessage = "FirebaseApp o google-services.json no disponible.",
+                elapsedMs = 0L
+            )
             return LumaAiGenerationResult.Failure(
                 userMessage = "Firebase AI Logic aún no está configurado en esta compilación. " +
                     "Verifica google-services.json, Firebase AI Logic y App Check para esta app.",
-                isConfigurationIssue = true
+                isConfigurationIssue = true,
+                diagnostic = diag
             )
         }
 
         return requestMutex.withLock {
             withContext(Dispatchers.IO) {
                 val startedAtMs = SystemClock.elapsedRealtime()
+                var firstTokenMs: Long? = null
                 try {
                     coroutineContext.ensureActive()
                     onStatusUpdate("Luma está pensando")
 
                     val snapshot = toolExecutor?.buildToolEnvironment()
-                    val model = buildConfiguredModel(snapshot)
-                        ?: return@withContext LumaAiGenerationResult.Failure(
+                    val attachTools = shouldAttachToolsForPrompt(
+                        prompt = cleanPrompt,
+                        priorMessages = priorMessages,
+                        snapshot = snapshot
+                    )
+
+                    val (modelKey, model) = if (attachTools && snapshot != null) {
+                        "tools:${snapshot.signature}" to getOrBuildToolModel(snapshot)
+                    } else {
+                        "lite" to getOrBuildLiteModel()
+                    }
+
+                    if (model == null) {
+                        return@withContext LumaAiGenerationResult.Failure(
                             userMessage = "No se pudo inicializar el modelo de Gemini en Firebase AI Logic.",
                             isConfigurationIssue = true
                         )
+                    }
 
-                    val sdkHistory = buildHistoryContents(priorMessages)
-                    val chat: Chat = model.startChat(history = sdkHistory)
+                    val relevantHistory = filterRelevantHistory(priorMessages)
+                    val chat = obtainChatSession(
+                        conversationId = conversationId,
+                        modelKey = modelKey,
+                        model = model,
+                        relevantHistory = relevantHistory
+                    )
 
-                    coroutineContext.ensureActive()
-                    var response = chat.sendMessage(cleanPrompt)
-
+                    val accumulatedText = StringBuilder()
                     val toolSummaries = mutableListOf<String>()
                     val playableAudios = mutableListOf<LumaPlayableExternalAudio>()
                     var pendingDeletion: PendingTrackDeletionConfirmation? = null
                     var pendingPluginConfirm: PendingPluginActionConfirmation? = null
 
+                    coroutineContext.ensureActive()
+                    val initialCalls = collectStreamTurn(
+                        flow = chat.sendMessageStream(cleanPrompt),
+                        startedAtMs = startedAtMs,
+                        accumulatedText = accumulatedText,
+                        onFirstToken = { ttft -> firstTokenMs = ttft },
+                        onPartialUpdate = { text -> onPartialText(text, firstTokenMs) }
+                    )
+
+                    var pendingCalls = initialCalls
                     var round = 0
-                    while (response.functionCalls.isNotEmpty() && toolExecutor != null && round < MAX_TOOL_ROUNDS) {
+                    while (pendingCalls.isNotEmpty() && toolExecutor != null && round < MAX_TOOL_ROUNDS) {
                         coroutineContext.ensureActive()
                         round++
-                        val calls = response.functionCalls
-                        val responseParts = mutableListOf<com.google.firebase.ai.type.FunctionResponsePart>()
+                        val responseParts = mutableListOf<FunctionResponsePart>()
 
-                        for (call in calls) {
+                        for (call in pendingCalls) {
                             coroutineContext.ensureActive()
                             onStatusUpdate(friendlyToolStatus(call.name, snapshot))
                             val outcome = toolExecutor.executeCall(
@@ -199,27 +437,43 @@ class LumaFirebaseAiService(
 
                         onStatusUpdate("Luma está redactando la respuesta")
                         coroutineContext.ensureActive()
-                        response = chat.sendMessage(
-                            content(role = "function") {
-                                responseParts.forEach { part(it) }
-                            }
+
+                        if (accumulatedText.isNotEmpty() && !accumulatedText.endsWith("\n")) {
+                            accumulatedText.append("\n\n")
+                        }
+
+                        pendingCalls = collectStreamTurn(
+                            flow = chat.sendMessageStream(
+                                content(role = "function") {
+                                    responseParts.forEach { part(it) }
+                                }
+                            ),
+                            startedAtMs = startedAtMs,
+                            accumulatedText = accumulatedText,
+                            onFirstToken = { ttft -> if (firstTokenMs == null) firstTokenMs = ttft },
+                            onPartialUpdate = { text -> onPartialText(text, firstTokenMs) }
                         )
                     }
 
-                    val reply = response.text?.trim().orEmpty()
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                    val reply = accumulatedText.toString().trim()
                     if (reply.isEmpty()) {
-                        val elapsed = SystemClock.elapsedRealtime() - startedAtMs
+                        chatSessions.remove(conversationId)
                         val diagnostic = LumaAiDiagnosticRecord(
+                            operation = "CHAT_STREAM",
+                            succeeded = false,
                             modelId = modelId,
                             thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
                             buildType = BuildConfig.BUILD_TYPE,
-                            appCheckStatus = if (appCheckInstalled) "INSTALLED" else (appCheckInstallError ?: "NOT_INSTALLED"),
+                            appCheckProvider = LumaAppCheckInstaller.providerName,
+                            appCheckStatus = probeAppCheckStatusSafely(),
                             exceptionType = "EmptyResponse",
                             exceptionMessage = "Model returned empty text",
                             httpStatusCode = null,
                             rootCauseType = null,
                             rootCauseMessage = null,
-                            elapsedMs = elapsed
+                            elapsedMs = elapsedMs,
+                            firstTokenMs = firstTokenMs
                         )
                         logDiagnostic(diagnostic, null)
                         LumaAiGenerationResult.Failure(
@@ -227,9 +481,20 @@ class LumaFirebaseAiService(
                             diagnostic = diagnostic
                         )
                     } else {
+                        chatSessions[conversationId] = CachedChatSession(
+                            modelKey = modelKey,
+                            syncedRelevantCount = relevantHistory.size + 2,
+                            chat = chat
+                        )
+                        Log.i(
+                            TAG,
+                            "LumaAI stream success | model=$modelId | tools=$attachTools | firstTokenMs=${firstTokenMs ?: -1} | totalMs=$elapsedMs"
+                        )
                         LumaAiGenerationResult.Success(
                             replyText = reply,
                             modelId = modelId,
+                            elapsedMs = elapsedMs,
+                            firstTokenMs = firstTokenMs,
                             toolSummaries = toolSummaries.distinct(),
                             pendingTrackDeletion = pendingDeletion,
                             pendingPluginConfirmation = pendingPluginConfirm,
@@ -237,67 +502,29 @@ class LumaFirebaseAiService(
                         )
                     }
                 } catch (c: CancellationException) {
+                    chatSessions.remove(conversationId)
                     throw c
-                } catch (e: PromptBlockedException) {
-                    handleFailure(e, startedAtMs, "Tu mensaje fue bloqueado por las políticas de seguridad. Prueba con otra redacción.")
-                } catch (e: ContentBlockedException) {
-                    handleFailure(e, startedAtMs, "La respuesta fue bloqueada por los filtros de seguridad del modelo.")
-                } catch (e: ResponseStoppedException) {
-                    handleFailure(e, startedAtMs, "La generación se detuvo antes de completarse. Inténtalo de nuevo.")
-                } catch (e: QuotaExceededException) {
-                    handleFailure(e, startedAtMs, "Se alcanzó el límite temporal de solicitudes de Firebase AI Logic. Intenta más tarde.")
-                } catch (e: RequestTimeoutException) {
-                    handleFailure(e, startedAtMs, "La solicitud tardó demasiado en responder. Verifica tu conexión e inténtalo otra vez.")
-                } catch (e: ServiceDisabledException) {
+                } catch (t: Throwable) {
+                    chatSessions.remove(conversationId)
                     handleFailure(
-                        e,
-                        startedAtMs,
-                        "La API de Firebase AI Logic no está habilitada en el proyecto Firebase.",
-                        isConfigurationIssue = true
+                        operation = "CHAT_STREAM",
+                        throwable = t,
+                        startedAtMs = startedAtMs,
+                        firstTokenMs = firstTokenMs,
+                        userMessage = classifyUserFailureMessage(t),
+                        isConfigurationIssue = isLikelyConfigurationError(t)
                     )
-                } catch (e: APINotConfiguredException) {
-                    handleFailure(
-                        e,
-                        startedAtMs,
-                        "Firebase AI Logic o App Check no están configurados correctamente en Firebase Console.",
-                        isConfigurationIssue = true
-                    )
-                } catch (e: InvalidAPIKeyException) {
-                    handleFailure(
-                        e,
-                        startedAtMs,
-                        "La configuración del proyecto Firebase en google-services.json no es válida.",
-                        isConfigurationIssue = true
-                    )
-                } catch (e: UnsupportedUserLocationException) {
-                    handleFailure(e, startedAtMs, "Este servicio de Gemini no está disponible en tu región actual.")
-                } catch (e: ServerException) {
-                    handleFailure(e, startedAtMs, "El servicio de Gemini devolvió un error temporal del servidor. Inténtalo de nuevo.")
-                } catch (e: UnknownException) {
-                    handleFailure(e, startedAtMs, inferFriendlyMessageForUnknown(e))
-                } catch (e: FirebaseAIException) {
-                    handleFailure(
-                        e,
-                        startedAtMs,
-                        "No se pudo completar la consulta con Firebase AI Logic. Revisa tu conexión o la configuración de App Check."
-                    )
-                } catch (e: UnknownHostException) {
-                    handleFailure(e, startedAtMs, "Sin conexión a internet. Conéctate para conversar con Luma AI.")
-                } catch (e: SocketTimeoutException) {
-                    handleFailure(e, startedAtMs, "Tiempo de espera agotado al conectar con el servidor de IA. Inténtalo de nuevo.")
-                } catch (e: IOException) {
-                    handleFailure(e, startedAtMs, "Error de red al conectar con Firebase AI Logic. Comprueba tu conexión e inténtalo otra vez.")
-                } catch (e: Exception) {
-                    handleFailure(e, startedAtMs, "Ocurrió un error al consultar Luma AI. Inténtalo de nuevo en unos momentos.")
                 }
             }
         }
     }
 
     suspend fun summarizeConfirmedPluginExecution(
+        conversationId: String,
         priorMessages: List<LumaAiMessage>,
         confirmation: PendingPluginActionConfirmation,
-        outcome: SingleToolCallOutcome
+        outcome: SingleToolCallOutcome,
+        onPartialText: (accumulatedText: String, firstTokenMs: Long?) -> Unit = { _, _ -> }
     ): LumaAiGenerationResult {
         if (!ensureInitialized()) {
             return LumaAiGenerationResult.Failure(
@@ -308,69 +535,206 @@ class LumaFirebaseAiService(
         return requestMutex.withLock {
             withContext(Dispatchers.IO) {
                 val startedAtMs = SystemClock.elapsedRealtime()
+                var firstTokenMs: Long? = null
                 try {
                     val snapshot = toolExecutor?.buildToolEnvironment()
-                    val model = buildConfiguredModel(snapshot)
-                        ?: return@withContext LumaAiGenerationResult.Failure(
+                    val model = if (snapshot != null) getOrBuildToolModel(snapshot) else getOrBuildLiteModel()
+                    if (model == null) {
+                        return@withContext LumaAiGenerationResult.Failure(
                             userMessage = "No se pudo inicializar Gemini para procesar la respuesta del plugin.",
                             isConfigurationIssue = true
                         )
-                    val chat = model.startChat(history = buildHistoryContents(priorMessages))
+                    }
+                    val relevantHistory = filterRelevantHistory(priorMessages)
+                    val chat = model.startChat(history = buildHistoryContents(relevantHistory))
                     val followPrompt = """
                         El usuario autorizó explícitamente ejecutar la acción '${confirmation.actionTitle}' del plugin ${confirmation.pluginName}.
                         Resultado JSON devuelto por el plugin:
                         ${outcome.responsePart.response}
                         Resume claramente en español lo ocurrido según este resultado real, sin inventar datos ni prometer capacidades que el plugin no devolvió.
                     """.trimIndent()
-                    val response = chat.sendMessage(followPrompt)
-                    val text = response.text?.trim().orEmpty().ifBlank {
+
+                    val accumulated = StringBuilder()
+                    collectStreamTurn(
+                        flow = chat.sendMessageStream(followPrompt),
+                        startedAtMs = startedAtMs,
+                        accumulatedText = accumulated,
+                        onFirstToken = { ttft -> firstTokenMs = ttft },
+                        onPartialUpdate = { text -> onPartialText(text, firstTokenMs) }
+                    )
+
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                    val text = accumulated.toString().trim().ifBlank {
                         "Acción ejecutada en ${confirmation.pluginName}."
                     }
+                    chatSessions.remove(conversationId)
                     LumaAiGenerationResult.Success(
                         replyText = text,
                         modelId = modelId,
+                        elapsedMs = elapsedMs,
+                        firstTokenMs = firstTokenMs,
                         toolSummaries = listOfNotNull(outcome.summaryLabel),
                         playableAudios = outcome.playableAudios
                     )
                 } catch (c: CancellationException) {
+                    chatSessions.remove(conversationId)
                     throw c
-                } catch (e: Exception) {
-                    handleFailure(e, startedAtMs, "El plugin respondió, pero Luma AI no pudo redactar el resumen.")
+                } catch (t: Throwable) {
+                    chatSessions.remove(conversationId)
+                    handleFailure(
+                        operation = "PLUGIN_SUMMARY",
+                        throwable = t,
+                        startedAtMs = startedAtMs,
+                        firstTokenMs = firstTokenMs,
+                        userMessage = "El plugin respondió, pero Luma AI no pudo redactar el resumen: ${classifyUserFailureMessage(t)}",
+                        isConfigurationIssue = isLikelyConfigurationError(t)
+                    )
                 }
             }
         }
     }
 
-    private fun buildConfiguredModel(snapshot: ToolEnvironmentSnapshot?): GenerativeModel? {
-        val app = firebaseApp ?: return null
-        return Firebase.ai(
-            app = app,
-            backend = GenerativeBackend.googleAI()
-        ).generativeModel(
-            modelName = modelId,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = CONFIGURED_THINKING_LEVEL
+    private suspend fun collectStreamTurn(
+        flow: Flow<GenerateContentResponse>,
+        startedAtMs: Long,
+        accumulatedText: StringBuilder,
+        onFirstToken: (Long) -> Unit,
+        onPartialUpdate: (String) -> Unit
+    ): List<FunctionCallPart> {
+        val functionCalls = mutableListOf<FunctionCallPart>()
+        var reportedFirst = false
+        flow.collect { chunk ->
+            coroutineContext.ensureActive()
+            val piece = chunk.text
+            if (!piece.isNullOrEmpty()) {
+                if (!reportedFirst) {
+                    reportedFirst = true
+                    onFirstToken(SystemClock.elapsedRealtime() - startedAtMs)
                 }
-            },
-            tools = snapshot?.tools,
-            systemInstruction = content {
-                text(buildSystemInstruction(snapshot))
-            },
-            requestOptions = RequestOptions(timeoutInMillis = REQUEST_TIMEOUT_MS)
-        )
+                accumulatedText.append(piece)
+                onPartialUpdate(accumulatedText.toString())
+            }
+            if (chunk.functionCalls.isNotEmpty()) {
+                functionCalls.addAll(chunk.functionCalls)
+            }
+        }
+        return functionCalls
     }
 
-    private fun buildHistoryContents(messages: List<LumaAiMessage>): List<Content> {
-        // Excluir el saludo inicial sintético y burbujas de error; mantener el contexto real del chat
-        val relevant = messages.filter { msg ->
-            !msg.isError && msg.id != "luma_initial_greeting" && msg.text.isNotBlank()
-        }.takeLast(24)
+    private fun obtainChatSession(
+        conversationId: String,
+        modelKey: String,
+        model: GenerativeModel,
+        relevantHistory: List<LumaAiMessage>
+    ): Chat {
+        val cached = chatSessions[conversationId]
+        if (cached != null &&
+            cached.modelKey == modelKey &&
+            cached.syncedRelevantCount == relevantHistory.size
+        ) {
+            return cached.chat
+        }
+        return model.startChat(history = buildHistoryContents(relevantHistory))
+    }
 
+    private fun getOrBuildLiteModel(): GenerativeModel? {
+        cachedLiteModel?.let { return it }
+        val ai = firebaseAi ?: return null
+        return synchronized(modelCacheLock) {
+            cachedLiteModel ?: ai.generativeModel(
+                modelName = modelId,
+                generationConfig = generationConfig {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = CONFIGURED_THINKING_LEVEL
+                    }
+                },
+                systemInstruction = content {
+                    text(buildLiteSystemInstruction())
+                },
+                requestOptions = RequestOptions(timeoutInMillis = STREAM_REQUEST_TIMEOUT_MS)
+            ).also { cachedLiteModel = it }
+        }
+    }
+
+    private fun getOrBuildToolModel(snapshot: ToolEnvironmentSnapshot): GenerativeModel? {
+        val current = cachedToolModelEntry
+        if (current != null && current.first == snapshot.signature) {
+            return current.second
+        }
+        val ai = firebaseAi ?: return null
+        return synchronized(modelCacheLock) {
+            val recheck = cachedToolModelEntry
+            if (recheck != null && recheck.first == snapshot.signature) {
+                recheck.second
+            } else {
+                ai.generativeModel(
+                    modelName = modelId,
+                    generationConfig = generationConfig {
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = CONFIGURED_THINKING_LEVEL
+                        }
+                    },
+                    tools = snapshot.tools,
+                    systemInstruction = content {
+                        text(buildSystemInstruction(snapshot))
+                    },
+                    requestOptions = RequestOptions(timeoutInMillis = STREAM_REQUEST_TIMEOUT_MS)
+                ).also { cachedToolModelEntry = snapshot.signature to it }
+            }
+        }
+    }
+
+    private fun getOrBuildDiagnosticModel(): GenerativeModel? {
+        cachedDiagnosticModel?.let { return it }
+        val ai = firebaseAi ?: return null
+        return synchronized(modelCacheLock) {
+            cachedDiagnosticModel ?: ai.generativeModel(
+                modelName = modelId,
+                generationConfig = generationConfig {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = CONFIGURED_THINKING_LEVEL
+                    }
+                },
+                systemInstruction = content {
+                    text("Eres Luma AI de Luma Player. Responde brevemente para confirmar conectividad.")
+                },
+                requestOptions = RequestOptions(timeoutInMillis = CONNECTION_TEST_TIMEOUT_MS)
+            ).also { cachedDiagnosticModel = it }
+        }
+    }
+
+    private fun shouldAttachToolsForPrompt(
+        prompt: String,
+        priorMessages: List<LumaAiMessage>,
+        snapshot: ToolEnvironmentSnapshot?
+    ): Boolean {
+        if (snapshot == null || toolExecutor == null) return false
+        val normalized = prompt.trim().lowercase()
+        if (TOOL_INTENT_KEYWORDS.any { normalized.contains(it) }) {
+            return true
+        }
+        val lastAssistantUsedTools = priorMessages.lastOrNull {
+            it.role == LumaAiRole.ASSISTANT && !it.isError && it.id != "luma_initial_greeting"
+        }?.toolSummaries?.isNotEmpty() == true
+        if (lastAssistantUsedTools && normalized.length <= 48) {
+            return true
+        }
+        return false
+    }
+
+    private fun filterRelevantHistory(messages: List<LumaAiMessage>): List<LumaAiMessage> {
+        return messages.filter { msg ->
+            !msg.isError &&
+                !msg.isStreaming &&
+                !msg.id.startsWith("luma_initial_greeting") &&
+                msg.text.isNotBlank()
+        }.takeLast(MAX_HISTORY_MESSAGES)
+    }
+
+    private fun buildHistoryContents(relevant: List<LumaAiMessage>): List<Content> {
         val result = mutableListOf<Content>()
         for (msg in relevant) {
             val role = if (msg.role == LumaAiRole.USER) "user" else "model"
-            // Evitar que el historial empiece con turno de modelo si fuese huérfano
             if (result.isEmpty() && role == "model") continue
             result += content(role = role) {
                 text(msg.text)
@@ -395,28 +759,35 @@ class LumaFirebaseAiService(
     }
 
     private suspend fun handleFailure(
+        operation: String,
         throwable: Throwable,
         startedAtMs: Long,
+        firstTokenMs: Long?,
         userMessage: String,
-        isConfigurationIssue: Boolean = false
+        isConfigurationIssue: Boolean = false,
+        preProbedAppCheckStatus: String? = null
     ): LumaAiGenerationResult.Failure {
         val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
-        val appCheckStatus = probeAppCheckStatusSafely()
+        val appCheckStatus = preProbedAppCheckStatus ?: probeAppCheckStatusSafely()
         val causeChain = collectCauseChain(throwable)
         val rootCause = causeChain.lastOrNull()?.takeIf { it !== throwable }
         val httpCode = extractHttpStatusCode(causeChain)
 
         val diagnostic = LumaAiDiagnosticRecord(
+            operation = operation,
+            succeeded = false,
             modelId = modelId,
             thinkingLevel = thinkingLevelLabel(CONFIGURED_THINKING_LEVEL),
             buildType = BuildConfig.BUILD_TYPE,
+            appCheckProvider = LumaAppCheckInstaller.providerName,
             appCheckStatus = appCheckStatus,
             exceptionType = throwable::class.java.name,
-            exceptionMessage = sanitizeMessage(throwable.message),
+            exceptionMessage = LumaDiagnosticSanitizer.sanitize(throwable.message),
             httpStatusCode = httpCode,
             rootCauseType = rootCause?.let { it::class.java.name },
-            rootCauseMessage = sanitizeMessage(rootCause?.message),
-            elapsedMs = elapsedMs
+            rootCauseMessage = LumaDiagnosticSanitizer.sanitize(rootCause?.message),
+            elapsedMs = elapsedMs,
+            firstTokenMs = firstTokenMs
         )
         logDiagnostic(diagnostic, throwable)
 
@@ -427,10 +798,97 @@ class LumaFirebaseAiService(
         )
     }
 
+    private fun classifyUserFailureMessage(t: Throwable): String {
+        return when (t) {
+            is PromptBlockedException ->
+                "Tu mensaje fue bloqueado por las políticas de seguridad. Prueba con otra redacción."
+            is ContentBlockedException ->
+                "La respuesta fue bloqueada por los filtros de seguridad del modelo."
+            is ResponseStoppedException ->
+                "La generación se detuvo antes de completarse. Inténtalo de nuevo."
+            is QuotaExceededException ->
+                "Se alcanzó el límite o cuota de solicitudes de Firebase AI Logic. Intenta más tarde."
+            is RequestTimeoutException ->
+                "La solicitud tardó demasiado en responder. Verifica tu conexión e inténtalo otra vez."
+            is ServiceDisabledException ->
+                "La API de Firebase AI Logic no está habilitada en el proyecto Firebase."
+            is APINotConfiguredException ->
+                "Firebase AI Logic o App Check no están configurados correctamente en Firebase Console."
+            is InvalidAPIKeyException ->
+                "La configuración o clave de Firebase en google-services.json no es válida o tiene restricciones."
+            is UnsupportedUserLocationException ->
+                "Este servicio de Gemini no está disponible en tu región actual."
+            is ServerException -> classifyNon200Message(t, defaultServerMsg = true)
+            is UnknownException -> classifyNon200Message(t, defaultServerMsg = false)
+            is FirebaseAIException -> classifyNon200Message(t, defaultServerMsg = false)
+            is UnknownHostException ->
+                "Sin conexión a internet. Conéctate para conversar con Luma AI."
+            is SocketTimeoutException ->
+                "Tiempo de espera agotado al conectar con el servidor de IA. Inténtalo de nuevo."
+            is IOException ->
+                "Error de red al conectar con Firebase AI Logic. Comprueba tu conexión e inténtalo otra vez."
+            else ->
+                "Ocurrió un error inesperado al consultar Luma AI. Revisa el diagnóstico para ver el detalle técnico."
+        }
+    }
+
+    private fun classifyNon200Message(throwable: Throwable, defaultServerMsg: Boolean): String {
+        val chain = collectCauseChain(throwable)
+        val httpCode = extractHttpStatusCode(chain)
+        val joined = chain.joinToString(" | ") {
+            "${it::class.java.simpleName}: ${LumaDiagnosticSanitizer.sanitize(it.message).orEmpty()}"
+        }.lowercase()
+
+        return when {
+            "unknownhost" in joined || "unable to resolve host" in joined ->
+                "Sin conexión a internet para contactar con Luma AI."
+            "timeout" in joined || "timed out" in joined || "eofexception" in joined ->
+                "La conexión con Luma AI tardó demasiado o se interrumpió antes de responder. Inténtalo de nuevo."
+            httpCode == 401 || httpCode == 403 || "appcheck" in joined || "app check" in joined ||
+                "attestation" in joined || "integrity" in joined || "permission_denied" in joined ->
+                "Firebase AI Logic rechazó la solicitud (HTTP ${httpCode ?: 403}) por validación de App Check / Play Integrity o permisos del proyecto."
+            httpCode == 400 || "invalid_argument" in joined || "invalid argument" in joined ->
+                "La solicitud fue rechazada por parámetros inválidos de configuración o esquema (HTTP 400). Revisa Diagnóstico."
+            httpCode == 404 || "not found" in joined ->
+                "El modelo «$modelId» o el endpoint de Firebase AI Logic no está disponible en este proyecto (HTTP 404)."
+            httpCode == 429 || "resource_exhausted" in joined || "quota" in joined ->
+                "Se superó el límite de solicitudes o cuota de Gemini en el proyecto Firebase (HTTP 429)."
+            httpCode != null && httpCode in 500..599 ->
+                "El servicio de Gemini devolvió un error temporal del servidor (HTTP $httpCode). Inténtalo de nuevo."
+            defaultServerMsg ->
+                "Firebase AI Logic devolvió un error del servicio${httpCode?.let { " (HTTP $it)" } ?: ""}. Consulta Diagnóstico para ver el motivo exacto."
+            else ->
+                "No se pudo completar la consulta con Firebase AI Logic. Consulta Diagnóstico para ver el detalle técnico."
+        }
+    }
+
+    private fun isLikelyConfigurationError(throwable: Throwable): Boolean {
+        if (throwable is ServiceDisabledException ||
+            throwable is APINotConfiguredException ||
+            throwable is InvalidAPIKeyException
+        ) {
+            return true
+        }
+        val chain = collectCauseChain(throwable)
+        val httpCode = extractHttpStatusCode(chain)
+        if (httpCode in setOf(400, 401, 403, 404)) return true
+        val joined = chain.joinToString(" ") {
+            LumaDiagnosticSanitizer.sanitize(it.message).orEmpty()
+        }.lowercase()
+        return "appcheck" in joined ||
+            "app check" in joined ||
+            "attestation" in joined ||
+            "integrity" in joined ||
+            "api key" in joined ||
+            "not found" in joined ||
+            "permission_denied" in joined ||
+            "invalid_argument" in joined
+    }
+
     private suspend fun probeAppCheckStatusSafely(): String {
         val installErr = appCheckInstallError
         if (!appCheckInstalled) {
-            return "INSTALL_FAILED($installErr)"
+            return installErr?.let { "INSTALL_FAILED($it)" } ?: "NOT_INSTALLED"
         }
         val app = firebaseApp ?: return "NO_FIREBASE_APP"
         return try {
@@ -443,29 +901,7 @@ class LumaFirebaseAiService(
                 else -> "TOKEN_EMPTY"
             }
         } catch (t: Throwable) {
-            "TOKEN_ERROR(${t::class.java.simpleName}: ${sanitizeMessage(t.message)})"
-        }
-    }
-
-    private fun inferFriendlyMessageForUnknown(throwable: Throwable): String {
-        val chain = collectCauseChain(throwable)
-        val joined = chain.joinToString(" | ") {
-            "${it::class.java.simpleName}: ${sanitizeMessage(it.message).orEmpty()}"
-        }.lowercase()
-
-        return when {
-            "unknownhost" in joined || "unable to resolve host" in joined ->
-                "Sin conexión a internet para contactar con Luma AI."
-            "timeout" in joined || "timed out" in joined || "eofexception" in joined ->
-                "La conexión con Luma AI tardó demasiado o se interrumpió antes de responder. Inténtalo de nuevo."
-            "integrity" in joined || "appcheck" in joined || "app check" in joined ->
-                "No se pudo validar la integridad de la app con Firebase App Check en esta versión."
-            "403" in joined || "permission" in joined ->
-                "Firebase AI Logic rechazó la solicitud por permisos o validación de App Check."
-            "404" in joined || "not found" in joined ->
-                "El modelo o servicio configurado en Firebase AI Logic no está disponible en este proyecto."
-            else ->
-                "No se pudo obtener respuesta de Luma AI por un error inesperado de conexión o del servicio. Inténtalo de nuevo."
+            "TOKEN_ERROR(${t::class.java.simpleName}: ${LumaDiagnosticSanitizer.sanitize(t.message)})"
         }
     }
 
@@ -486,10 +922,15 @@ class LumaFirebaseAiService(
             val reflected = extractHttpCodeViaReflection(item)
             if (reflected != null) return reflected
 
-            val msg = sanitizeMessage(item.message).orEmpty()
-            val match = HTTP_CODE_REGEX.find(msg)
-            val parsed = match?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (parsed != null && parsed in 400..599) return parsed
+            val msg = LumaDiagnosticSanitizer.sanitize(item.message, maxLength = 1200).orEmpty()
+            val primary = HTTP_CODE_PRIMARY_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (primary != null && primary in 400..599) return primary
+
+            val bracket = HTTP_CODE_BRACKET_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (bracket != null && bracket in 400..599) return bracket
+
+            val semantic = HTTP_CODE_SEMANTIC_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (semantic != null && semantic in 400..599) return semantic
         }
         return null
     }
@@ -521,13 +962,15 @@ class LumaFirebaseAiService(
 
     private fun logDiagnostic(record: LumaAiDiagnosticRecord, throwable: Throwable?) {
         val summary = buildString {
-            append("LumaAI failure | model=").append(record.modelId)
+            append("LumaAI failure | op=").append(record.operation)
+            append(" | model=").append(record.modelId)
             append(" | thinking=").append(record.thinkingLevel)
             append(" | build=").append(record.buildType)
             append(" | elapsedMs=").append(record.elapsedMs)
+            append(" | provider=").append(record.appCheckProvider)
             append(" | appCheck=").append(record.appCheckStatus)
             append(" | httpCode=").append(record.httpStatusCode ?: "none")
-            append(" | exception=").append(record.exceptionType)
+            append(" | exception=").append(record.exceptionType ?: "none")
             if (!record.exceptionMessage.isNullOrBlank()) {
                 append(" (").append(record.exceptionMessage).append(")")
             }
@@ -545,13 +988,14 @@ class LumaFirebaseAiService(
         }
     }
 
-    private fun sanitizeMessage(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        return raw
-            .replace(SECRET_KEY_REGEX, "[REDACTED_KEY]")
-            .replace(BEARER_REGEX, "Bearer [REDACTED]")
-            .replace(QUERY_KEY_REGEX, "$1[REDACTED]")
-            .take(500)
+    private fun buildLiteSystemInstruction(): String {
+        return """
+            Eres Luma, el asistente de inteligencia artificial integrado en Luma Player (Luma AI) para Android.
+            Tu saludo inicial en este chat fue: "${LumaAiConstants.INITIAL_GREETING}"
+            Responde en español natural, directo, claro y conciso (adapta el idioma si el usuario escribe en otro).
+            Puedes ayudar con la biblioteca local, reproducción, playlists, favoritas y plugins como ACE Music cuando el usuario lo pida.
+            NUNCA afirmes haber reproducido, modificado o eliminado canciones sin haberlo ejecutado mediante una herramienta real.
+        """.trimIndent()
     }
 
     private fun buildSystemInstruction(snapshot: ToolEnvironmentSnapshot?): String {

@@ -29,17 +29,25 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeParameterAnnotations
 -keep class kotlin.Metadata { *; }
 -keep class com.google.firebase.ai.** { *; }
+-keep class * extends com.google.firebase.ai.type.FirebaseAIException { *; }
 -keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.firebase.appcheck.interop.** { *; }
+-keep class com.google.firebase.components.** { *; }
 -keep class com.google.android.play.core.integrity.** { *; }
 -keep @kotlinx.serialization.Serializable class * { *; }
+-keep class kotlinx.serialization.json.** { *; }
 -keepclassmembers class * {
     kotlinx.serialization.KSerializer serializer(...);
     kotlinx.serialization.KSerializer $$serializer(...);
 }
+-keep class kotlinx.serialization.internal.** { *; }
 -keepnames class io.ktor.client.**
 -keep class io.ktor.client.engine.okhttp.** { *; }
 -keep class io.ktor.client.engine.android.** { *; }
--keep class io.ktor.client.plugins.contentnegotiation.** { *; }
+-keep class io.ktor.client.plugins.** { *; }
+-keep class io.ktor.serialization.** { *; }
+-keep class io.ktor.http.** { *; }
+-keep class io.ktor.util.** { *; }
 -keep class com.xanderai.lumaplayer.data.ai.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn io.ktor.**

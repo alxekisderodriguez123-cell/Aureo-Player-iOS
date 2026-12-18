@@ -8,6 +8,8 @@ import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderF
  * Installs Firebase App Check Play Integrity provider in release builds.
  */
 object LumaAppCheckInstaller {
+    const val providerName: String = "PlayIntegrityAppCheckProviderFactory"
+
     fun install(app: FirebaseApp) {
         FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
             PlayIntegrityAppCheckProviderFactory.getInstance()
