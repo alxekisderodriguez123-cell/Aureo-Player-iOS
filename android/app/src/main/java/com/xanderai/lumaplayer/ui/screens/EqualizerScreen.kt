@@ -76,6 +76,20 @@ fun EqualizerScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(onBack) {
+                    var totalDragY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onDragCancel = { totalDragY = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            totalDragY += dragAmount
+                            if (totalDragY > 110f) {
+                                totalDragY = 0f
+                                onBack()
+                            }
+                        }
+                    )
+                }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween

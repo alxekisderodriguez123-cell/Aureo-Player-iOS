@@ -1,12 +1,15 @@
 package com.xanderai.lumaplayer
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,6 +38,10 @@ class MainActivity : ComponentActivity() {
     private var permissionState by mutableStateOf(MediaPermissionState())
     private var mediaObserverJob: Job? = null
     private var notificationsPromptedThisSession = false
+    private var isInPipMode by mutableStateOf(false)
+    private var canAutoEnterPip by mutableStateOf(false)
+    private var pipVideoWidth by mutableStateOf(16)
+    private var pipVideoHeight by mutableStateOf(9)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -77,10 +84,53 @@ class MainActivity : ComponentActivity() {
                 LumaNavHost(
                     app = app,
                     permissionState = permissionState,
+                    isInPipMode = isInPipMode,
+                    onEnterPip = { enterVideoPip() },
+                    onPipEligibilityChanged = { eligible, width, height ->
+                        canAutoEnterPip = eligible
+                        if (width > 0 && height > 0) {
+                            pipVideoWidth = width
+                            pipVideoHeight = height
+                        }
+                    },
                     onRequestPermission = { requestRequiredPermissions(includeNotifications = false) },
                     onOpenAppSettings = { openAppSettings() }
                 )
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (canAutoEnterPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            enterVideoPip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
+    private fun enterVideoPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val w = pipVideoWidth.coerceAtLeast(1)
+        val h = pipVideoHeight.coerceAtLeast(1)
+        val ratio = w.toFloat() / h.toFloat()
+        val safeRational = when {
+            ratio < 0.42f -> Rational(42, 100)
+            ratio > 2.39f -> Rational(239, 100)
+            else -> Rational(w, h)
+        }
+        runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(safeRational)
+                .build()
+            enterPictureInPictureMode(params)
         }
     }
 

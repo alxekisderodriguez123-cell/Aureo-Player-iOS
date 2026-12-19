@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -104,6 +105,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -121,12 +123,14 @@ import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.RepeatMode
 import com.xanderai.lumaplayer.data.model.VisualizerMode
+import com.xanderai.lumaplayer.data.repository.MediaShareHelper
 import com.xanderai.lumaplayer.playback.AudioVisualizerFrame
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.AudioVisualizerCanvas
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.lumaRgbGlowBorder
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaEffects
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
@@ -169,6 +173,7 @@ fun ExpandedPlayerScreen(
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
+    val context = LocalContext.current
 
     var showLyrics by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
@@ -432,6 +437,22 @@ fun ExpandedPlayerScreen(
                                     showTimerDialog = true
                                 }
                             )
+                            if (playbackState.currentContentUri != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Compartir canción") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                    onClick = {
+                                        haptics.tick()
+                                        showOptionsMenu = false
+                                        MediaShareHelper.shareAudioUri(
+                                            context = context,
+                                            contentUri = playbackState.currentContentUri,
+                                            title = playbackState.currentTitle,
+                                            artist = playbackState.currentSubtitle
+                                        )
+                                    }
+                                )
+                            }
                             if (canDeleteCurrentTrack) {
                                 HorizontalDivider()
                                 DropdownMenuItem(
@@ -648,6 +669,15 @@ fun ExpandedPlayerScreen(
                                     shape = RoundedCornerShape(30.dp),
                                     ambientColor = dynPrimary,
                                     spotColor = dynSecondary
+                                )
+                                .lumaRgbGlowBorder(
+                                    enabled = effects.effectiveLighting,
+                                    cornerRadius = 30.dp,
+                                    borderWidth = 2.dp,
+                                    glowSpread = 12.dp,
+                                    dynamicPalette = activeDynamic,
+                                    animate = playbackState.isPlaying,
+                                    alphaMultiplier = if (playbackState.isPlaying) 0.90f else 0.45f
                                 )
                                 .clip(RoundedCornerShape(30.dp))
                                 .clickable(
@@ -1004,6 +1034,22 @@ fun ExpandedPlayerScreen(
                         onOpenEqualizer()
                     }
                 )
+                if (playbackState.currentContentUri != null) {
+                    GlassActionButton(
+                        icon = Icons.Rounded.Share,
+                        active = false,
+                        activeTint = dynAccent,
+                        onClick = {
+                            haptics.tick()
+                            MediaShareHelper.shareAudioUri(
+                                context = context,
+                                contentUri = playbackState.currentContentUri,
+                                title = playbackState.currentTitle,
+                                artist = playbackState.currentSubtitle
+                            )
+                        }
+                    )
+                }
             }
         }
     }

@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaBackdrop
 import com.xanderai.lumaplayer.ui.components.LumaLogoMark
+import com.xanderai.lumaplayer.ui.components.lumaRgbGlowBorder
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import kotlinx.coroutines.delay
 
@@ -61,13 +62,23 @@ fun SplashScreen(onFinished: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                LiquidGlassCard(
-                    cornerRadius = 32.dp,
-                    strong = true,
-                    modifier = Modifier.padding(8.dp)
+                Box(
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .lumaRgbGlowBorder(
+                            cornerRadius = 32.dp,
+                            borderWidth = 2.dp,
+                            glowSpread = 12.dp,
+                            animate = true
+                        )
                 ) {
-                    Box(modifier = Modifier.padding(28.dp)) {
-                        LumaLogoMark(size = 76.dp)
+                    LiquidGlassCard(
+                        cornerRadius = 32.dp,
+                        strong = true
+                    ) {
+                        Box(modifier = Modifier.padding(28.dp)) {
+                            LumaLogoMark(size = 80.dp)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))

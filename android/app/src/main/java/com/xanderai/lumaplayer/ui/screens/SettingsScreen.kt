@@ -18,9 +18,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudOff
@@ -50,6 +55,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -57,6 +63,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
@@ -72,6 +79,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -79,9 +88,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,16 +102,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.xanderai.lumaplayer.data.backup.BackupFrequency
 import com.xanderai.lumaplayer.data.backup.BackupUiState
 import com.xanderai.lumaplayer.data.backup.RemoteBackupSummary
 import com.xanderai.lumaplayer.data.backup.SyncOperationType
 import com.xanderai.lumaplayer.data.model.AccentPreset
+import com.xanderai.lumaplayer.data.model.CustomBackgroundType
 import com.xanderai.lumaplayer.data.model.DuplicateGroup
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
 import com.xanderai.lumaplayer.data.model.LibraryViewStyle
@@ -117,12 +134,25 @@ import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.lumaRgbGlowBorder
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.theme.LocalLumaPalette
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private data class SettingsSearchEntry(
+    val id: String,
+    val section: String,
+    val title: String,
+    val subtitle: String,
+    val keywords: String,
+    val targetKey: String,
+    val directAction: (() -> Unit)? = null
+)
 
 @Composable
 fun SettingsScreen(
@@ -200,10 +230,13 @@ fun SettingsScreen(
     onSetAutoBackupEnabled: (Boolean) -> Unit = {},
     onSetAutoBackupWifiOnly: (Boolean) -> Unit = {},
     onSetAutoBackupFrequency: (BackupFrequency) -> Unit = {},
-    onSetYouTubeFallbackMode: (YouTubeFallbackSearchMode) -> Unit = {}
+    onSetYouTubeFallbackMode: (YouTubeFallbackSearchMode) -> Unit = {},
+    onSetContinueVideoAudioInBackground: (Boolean) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val haptics = rememberLumaHaptics()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showTimerDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showVisualizerDialog by remember { mutableStateOf(false) }
@@ -214,6 +247,85 @@ fun SettingsScreen(
     var showUnlinkConfirmDialog by remember { mutableStateOf(false) }
     var selectedBackupForConfirm by remember { mutableStateOf<RemoteBackupSummary?>(null) }
     var showFailedTracksDialog by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var highlightedTargetKey by remember { mutableStateOf<String?>(null) }
+
+    val requesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
+    val requesterFor: (String) -> BringIntoViewRequester = remember {
+        { key -> requesters.getOrPut(key) { BringIntoViewRequester() } }
+    }
+
+    LaunchedEffect(highlightedTargetKey) {
+        if (highlightedTargetKey != null) {
+            delay(1800L)
+            highlightedTargetKey = null
+        }
+    }
+
+    val jumpToSetting: (SettingsSearchEntry) -> Unit = { entry ->
+        haptics.tick()
+        highlightedTargetKey = entry.targetKey
+        scope.launch {
+            delay(60L)
+            requesters[entry.targetKey]?.bringIntoView()
+            entry.directAction?.invoke()
+        }
+    }
+
+    val searchIndex = remember(canManageMediaDirectly) {
+        buildList {
+            add(SettingsSearchEntry("theme", "Apariencia", "Tema", "Claro, oscuro o automático", "tema claro oscuro auto modo", "sec_appearance"))
+            add(SettingsSearchEntry("custom_bg", "Apariencia", "Fondo personalizado o animado", "Imagen, GIF animado o vídeo en bucle", "fondo personalizado imagen gif video movimiento dinamico galeria", "row_custom_bg"))
+            add(SettingsSearchEntry("bg_blur", "Apariencia", "Desenfoque y brillo de fondo", "Desenfoque, oscurecimiento, brillo y opacidad cristal", "blur desenfoque opacidad brillo oscurecimiento liquid glass", "sec_appearance"))
+            add(SettingsSearchEntry("accent", "Apariencia", "Acento de color", "Paleta de colores del reproductor", "color acento rgb tema paleta", "sec_appearance"))
+            add(SettingsSearchEntry("restore_appearance", "Apariencia", "Restaurar apariencia", "Volver al aspecto predeterminado", "restaurar reset apariencia", "sec_appearance"))
+            add(SettingsSearchEntry("animations", "Movimiento y 3D", "Animaciones globales", "Transiciones y fluidez de la interfaz", "animaciones transiciones fps fluidez", "sec_motion"))
+            add(SettingsSearchEntry("library_style", "Movimiento y 3D", "Estilo de visualización", "Cover Flow, Rueda 3D o Tradicional", "cover flow rueda 3d tradicional estilo biblioteca", "sec_motion"))
+            add(SettingsSearchEntry("vertical_stack", "Movimiento y 3D", "Carrusel vertical 3D", "Tarjetas apiladas y superpuestas con perspectiva", "pila vertical carrusel 3d superposicion perspectiva", "sec_motion"))
+            add(SettingsSearchEntry("pinch_zoom", "Movimiento y 3D", "Zoom dinámico con dos dedos", "Pellizcar para ajustar columnas", "pellizco zoom columnas densidad", "sec_motion"))
+            add(SettingsSearchEntry("dynamic_colors", "Movimiento y 3D", "Colores dinámicos e iluminación RGB", "Adapta carátulas, fondo reactivo y reflejos", "colores dinamicos rgb caratula fondo reactivo luz bateria", "sec_motion"))
+            add(SettingsSearchEntry("gestures", "Movimiento y 3D", "Gestos y vibración háptica", "Sensibilidad al deslizar y gestos en vídeo", "gestos sensibilidad deslizar haptica vibracion video", "sec_motion"))
+            add(SettingsSearchEntry("lyrics", "Reproducción y Letras", "Letras sincronizadas y karaoke", "Desplazamiento automático, karaoke y tamaño", "letras lrc karaoke fuente auto scroll", "sec_playback"))
+            add(SettingsSearchEntry("crossfade", "Reproducción y Letras", "Crossfade, Gapless y reanudar", "Fundido entre pistas, sin pausas y segundo plano", "crossfade gapless sin pausas reanudar segundo plano audio", "sec_playback"))
+            add(SettingsSearchEntry("continue_video_audio", "Reproducción y Letras", "Seguir solo audio al salir del vídeo", "Continúa reproduciendo audio al volver atrás desde un vídeo", "video audio segundo plano solo audio salir atras", "row_continue_video_audio"))
+            add(SettingsSearchEntry("sleep_timer", "Reproducción y Letras", "Temporizador de apagado", "Detener reproducción automáticamente", "temporizador dormir sleep timer minutos", "sec_playback") { showTimerDialog = true })
+            add(SettingsSearchEntry("queue_behavior", "Reproducción y Letras", "Comportamiento de la cola", "Lista completa o pista individual", "cola lista individual queue", "sec_playback") { showQueueBehaviorDialog = true })
+            add(SettingsSearchEntry("library_scan", "Biblioteca", "Escaneo, permisos y caché", "Escanear biblioteca, carpetas excluidas y caché ID3", "escanear permisos duplicados excluidas cache id3 biblioteca", "sec_library"))
+            if (MediaDeleteHelper.canOfferManageMediaSetting()) {
+                add(SettingsSearchEntry("manage_media", "Biblioteca", "Gestión multimedia directa", "Permiso directo para eliminar pistas", "eliminar gestion directa android permiso", "sec_library"))
+            }
+            add(SettingsSearchEntry("backup_drive", "Copia de seguridad", "Google Drive y cuenta", "Vincular Google, copia automática y restaurar", "google drive copia backup restaurar wifi frecuencia cuenta", "sec_backup"))
+            add(SettingsSearchEntry("youtube_fallback", "YouTube", "Búsqueda alternativa en YouTube", "Confirmar o buscar automáticamente cuando no hay resultados locales", "youtube online busqueda alternativa", "sec_youtube"))
+            add(SettingsSearchEntry("equalizer", "Audio", "Ecualizador y efectos 3D", "Ecualizador de 10 bandas, graves y virtualizador", "ecualizador bandas graves bass boost 3d audio", "sec_audio") { onOpenEqualizer() })
+            add(SettingsSearchEntry("visualizer", "Audio", "Visualizador de audio", "Activar y elegir estilo del visualizador", "visualizador espectro barras ondas audio", "sec_audio") { showVisualizerDialog = true })
+            add(SettingsSearchEntry("general", "General y Acerca de", "Notificaciones, idioma y versión", "Controles multimedia y acerca de Luma Player", "notificaciones idioma español acerca de version", "sec_general"))
+        }
+    }
+
+    val searchResults = remember(searchQuery, searchIndex) {
+        val q = searchQuery.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) return@remember emptyList()
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+        searchIndex.mapNotNull { entry ->
+            val titleL = entry.title.lowercase(Locale.getDefault())
+            val sectionL = entry.section.lowercase(Locale.getDefault())
+            val subL = entry.subtitle.lowercase(Locale.getDefault())
+            val kwL = entry.keywords.lowercase(Locale.getDefault())
+            val combined = "$titleL $sectionL $subL $kwL"
+            if (!tokens.all { combined.contains(it) }) return@mapNotNull null
+
+            var score = 0
+            if (titleL == q) score += 100
+            if (titleL.startsWith(q)) score += 70
+            if (titleL.contains(q)) score += 45
+            if (sectionL.contains(q)) score += 25
+            if (subL.contains(q) || kwL.contains(q)) score += 20
+            tokens.forEach { tok ->
+                if (titleL.contains(tok)) score += 15 else score += 8
+            }
+            entry to score
+        }.sortedByDescending { it.second }.take(8).map { it.first }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -236,10 +348,129 @@ fun SettingsScreen(
             fontWeight = FontWeight.Bold
         )
 
+        // Search Bar with magnifying glass
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Buscar configuración…") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Buscar configuración",
+                    tint = palette.accentSecondary
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Limpiar búsqueda", tint = palette.textSecondary)
+                    }
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { searchResults.firstOrNull()?.let(jumpToSetting) }
+            ),
+            shape = RoundedCornerShape(18.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accentSecondary,
+                unfocusedBorderColor = palette.glassSubtleBorder,
+                focusedContainerColor = palette.glassSurface,
+                unfocusedContainerColor = palette.glassSurface,
+                focusedTextColor = palette.textPrimary,
+                unfocusedTextColor = palette.textPrimary
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (searchQuery.isNotBlank()) {
+            LiquidGlassCard(
+                cornerRadius = 20.dp,
+                strong = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lumaRgbGlowBorder(
+                        enabled = true,
+                        active = true,
+                        cornerRadius = 20.dp,
+                        strokeWidth = 2.dp
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (searchResults.isEmpty()) {
+                        Text(
+                            text = "No se encontraron ajustes para «${searchQuery.trim()}».",
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    } else {
+                        searchResults.forEach { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { jumpToSetting(entry) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${entry.section} · ${entry.subtitle}",
+                                        color = palette.textMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. APARIENCIA
         SectionLabel("Apariencia")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightAppearance = highlightedTargetKey == "sec_appearance"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_appearance"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightAppearance,
+                    active = highlightAppearance,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -277,30 +508,76 @@ fun SettingsScreen(
                     }
                 }
 
-                // Custom Background Selector
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Fondo personalizado", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                // Custom Background Selector (Imagen, GIF animado o Vídeo en bucle)
+                val highlightBg = highlightedTargetKey == "row_custom_bg"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(requesterFor("row_custom_bg"))
+                        .clip(RoundedCornerShape(16.dp))
+                        .lumaRgbGlowBorder(
+                            enabled = highlightBg,
+                            active = highlightBg,
+                            cornerRadius = 16.dp,
+                            strokeWidth = 2.dp
+                        )
+                        .padding(if (highlightBg) 6.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Fondo personalizado o dinámico", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val bgFile = settings.customBackgroundPath?.let { File(it) }?.takeIf { it.exists() }
+                        val resolvedBgType = when {
+                            bgFile == null -> CustomBackgroundType.NONE
+                            settings.customBackgroundType != CustomBackgroundType.NONE -> settings.customBackgroundType
+                            bgFile.extension.equals("gif", ignoreCase = true) -> CustomBackgroundType.GIF
+                            bgFile.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "m4v") -> CustomBackgroundType.VIDEO
+                            else -> CustomBackgroundType.IMAGE
+                        }
+                        val thumbModel = remember(context, bgFile, resolvedBgType) {
+                            when {
+                                bgFile == null -> null
+                                resolvedBgType == CustomBackgroundType.VIDEO -> ImageRequest.Builder(context)
+                                    .data(bgFile)
+                                    .videoFrameMillis(500)
+                                    .crossfade(false)
+                                    .build()
+                                else -> bgFile
+                            }
+                        }
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(58.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.backgroundMid)
                                 .border(1.dp, palette.glassHighlightBorder, RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bgFile != null) {
+                            if (thumbModel != null) {
                                 AsyncImage(
-                                    model = bgFile,
+                                    model = thumbModel,
                                     contentDescription = "Fondo actual",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                if (resolvedBgType == CustomBackgroundType.VIDEO || resolvedBgType == CustomBackgroundType.GIF) {
+                                    Text(
+                                        text = if (resolvedBgType == CustomBackgroundType.VIDEO) "VÍDEO" else "GIF",
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
                             } else {
                                 Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.textMuted)
                             }
@@ -308,29 +585,41 @@ fun SettingsScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (bgFile != null) "Imagen de galería activa" else "Fondo dinámico predeterminado",
+                                text = when (resolvedBgType) {
+                                    CustomBackgroundType.IMAGE -> "Imagen personalizada activa"
+                                    CustomBackgroundType.GIF -> "GIF animado en bucle activo"
+                                    CustomBackgroundType.VIDEO -> "Vídeo en bucle silencioso activo"
+                                    CustomBackgroundType.NONE -> "Fondo ambiental predeterminado"
+                                },
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Se conserva al reiniciar la aplicación",
+                                text = "Imagen, GIF o vídeo (máx. 15 MB · vídeo hasta 15 s / 1080p)",
                                 color = palette.textMuted,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp
                             )
                         }
 
                         TextButton(
                             onClick = {
+                                haptics.tick()
                                 photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                 )
                             }
                         ) {
                             Text(if (bgFile != null) "Cambiar" else "Elegir", color = palette.accentSecondary)
                         }
                         if (bgFile != null) {
-                            IconButton(onClick = onRemoveCustomBackground) {
+                            IconButton(onClick = {
+                                haptics.impact()
+                                onRemoveCustomBackground()
+                            }) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Eliminar fondo", tint = palette.danger)
                             }
                         }
@@ -431,7 +720,19 @@ fun SettingsScreen(
         // 2. MOVIMIENTO Y EFECTOS
         SectionLabel("Movimiento, 3D y gestos")
 
-        LiquidGlassCard(cornerRadius = 22.dp, tier = LumaGlassTier.CARD) {
+        val highlightMotion = highlightedTargetKey == "sec_motion"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            tier = LumaGlassTier.CARD,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_motion"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightMotion,
+                    active = highlightMotion,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -760,7 +1061,18 @@ fun SettingsScreen(
         // 3. LETRAS Y REPRODUCCIÓN
         SectionLabel("Reproducción y Letras")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightPlayback = highlightedTargetKey == "sec_playback"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_playback"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightPlayback,
+                    active = highlightPlayback,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsToggleRow(
                     icon = Icons.Rounded.Sync,
@@ -818,6 +1130,29 @@ fun SettingsScreen(
                     checked = settings.backgroundPlayback,
                     onCheckedChange = onSetBackgroundPlayback
                 )
+                val highlightVideoAudio = highlightedTargetKey == "row_continue_video_audio"
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(requesterFor("row_continue_video_audio"))
+                        .lumaRgbGlowBorder(
+                            enabled = highlightVideoAudio,
+                            active = highlightVideoAudio,
+                            cornerRadius = 14.dp,
+                            strokeWidth = 2.dp
+                        )
+                ) {
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Movie,
+                        title = "Seguir solo audio al salir del vídeo",
+                        subtitle = "Al volver atrás desde un vídeo, continúa escuchándose en segundo plano",
+                        checked = settings.continueVideoAudioInBackground,
+                        onCheckedChange = {
+                            haptics.tick()
+                            onSetContinueVideoAudioInBackground(it)
+                        }
+                    )
+                }
                 SettingsNavRow(
                     icon = Icons.Rounded.Timer,
                     title = "Temporizador de apagado",
@@ -836,7 +1171,18 @@ fun SettingsScreen(
         // 4. BIBLIOTECA
         SectionLabel("Biblioteca")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightLibrary = highlightedTargetKey == "sec_library"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_library"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightLibrary,
+                    active = highlightLibrary,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsToggleRow(
                     icon = Icons.Rounded.Refresh,
@@ -898,7 +1244,19 @@ fun SettingsScreen(
         // 4B. COPIA DE SEGURIDAD Y CUENTA (GOOGLE DRIVE)
         SectionLabel("Copia de seguridad y cuenta")
 
-        LiquidGlassCard(cornerRadius = 22.dp, tier = LumaGlassTier.CARD) {
+        val highlightBackup = highlightedTargetKey == "sec_backup"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            tier = LumaGlassTier.CARD,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_backup"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightBackup,
+                    active = highlightBackup,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1367,7 +1725,18 @@ fun SettingsScreen(
         // 4C. BÚSQUEDA ONLINE Y YOUTUBE
         SectionLabel("Búsqueda online y YouTube")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightYoutube = highlightedTargetKey == "sec_youtube"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_youtube"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightYoutube,
+                    active = highlightYoutube,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1420,7 +1789,18 @@ fun SettingsScreen(
         // 5. AUDIO
         SectionLabel("Audio")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightAudio = highlightedTargetKey == "sec_audio"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_audio"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightAudio,
+                    active = highlightAudio,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsNavRow(
                     icon = Icons.Rounded.Equalizer,
@@ -1450,7 +1830,18 @@ fun SettingsScreen(
         // 5. GENERAL Y ACERCA DE
         SectionLabel("General y Acerca de")
 
-        LiquidGlassCard(cornerRadius = 22.dp) {
+        val highlightGeneral = highlightedTargetKey == "sec_general"
+        LiquidGlassCard(
+            cornerRadius = 22.dp,
+            modifier = Modifier
+                .bringIntoViewRequester(requesterFor("sec_general"))
+                .lumaRgbGlowBorder(
+                    enabled = highlightGeneral,
+                    active = highlightGeneral,
+                    cornerRadius = 22.dp,
+                    strokeWidth = 2.4.dp
+                )
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsToggleRow(
                     icon = Icons.Rounded.Notifications,

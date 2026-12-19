@@ -222,6 +222,7 @@ class MediaStoreScanner(
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Video.Media.BUCKET_ID,
             MediaStore.Video.Media.DATA,
             MediaStore.Video.Media.MIME_TYPE,
             MediaStore.Video.Media.DISPLAY_NAME
@@ -243,6 +244,7 @@ class MediaStoreScanner(
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
                 val bucketCol = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                val bucketIdCol = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_ID)
                 val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
                 val displayCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
@@ -283,7 +285,9 @@ class MediaStoreScanner(
                             dateAddedSec = cursor.getLong(dateCol),
                             folderName = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "Vídeos" else "Vídeos",
                             filePath = filePath,
-                            mimeType = cursor.getString(mimeCol) ?: "video/mp4"
+                            mimeType = cursor.getString(mimeCol) ?: "video/mp4",
+                            relativePath = relPath,
+                            bucketId = if (bucketIdCol >= 0) cursor.getLong(bucketIdCol) else 0L
                         )
                     )
                 }

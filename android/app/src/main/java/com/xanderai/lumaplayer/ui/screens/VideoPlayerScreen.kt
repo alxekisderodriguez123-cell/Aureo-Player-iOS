@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -25,15 +26,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -72,6 +74,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
+import com.xanderai.lumaplayer.data.model.VideoResizeOption
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.formatDuration
@@ -95,7 +98,13 @@ fun VideoPlayerScreen(
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
-    onVolumeChange: (Float) -> Unit
+    onVolumeChange: (Float) -> Unit,
+    resizeOption: VideoResizeOption = VideoResizeOption.FIT,
+    onCycleResizeOption: () -> Unit = {},
+    isInPipMode: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    continueAudioInBackground: Boolean = false,
+    onPauseAndBack: () -> Unit = onBack
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -148,9 +157,30 @@ fun VideoPlayerScreen(
         }
     }
 
+    val handleNavigateBack = {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (continueAudioInBackground && playbackState.isPlaying) {
+            onMinimizeToAudio()
+        } else {
+            onPauseAndBack()
+        }
+    }
+
+    BackHandler(enabled = !isInPipMode) {
+        handleNavigateBack()
+    }
+
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            controlsVisible = false
+            activeHud = VideoHudType.NONE
+            doubleTapSide = 0
+        }
+    }
+
     // Auto-hide controls while video is playing
-    LaunchedEffect(controlsVisible, playbackState.isPlaying, activeHud) {
-        if (controlsVisible && playbackState.isPlaying && activeHud == VideoHudType.NONE) {
+    LaunchedEffect(controlsVisible, playbackState.isPlaying, activeHud, isInPipMode) {
+        if (!isInPipMode && controlsVisible && playbackState.isPlaying && activeHud == VideoHudType.NONE) {
             delay(3600L)
             controlsVisible = false
         }
@@ -170,6 +200,12 @@ fun VideoPlayerScreen(
         }
     }
 
+    val targetResizeMode = when (resizeOption) {
+        VideoResizeOption.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        VideoResizeOption.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        VideoResizeOption.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -180,7 +216,7 @@ fun VideoPlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = targetResizeMode
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -192,6 +228,9 @@ fun VideoPlayerScreen(
                     if (view.player != player) {
                         view.player = player
                     }
+                    if (view.resizeMode != targetResizeMode) {
+                        view.resizeMode = targetResizeMode
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -201,7 +240,9 @@ fun VideoPlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(effects.videoEffectsEnabled, effects.gestureSensitivity) {
+                .then(
+                    if (!isInPipMode) {
+                        Modifier.pointerInput(effects.videoEffectsEnabled, effects.gestureSensitivity) {
                     detectTapGestures(
                         onTap = { controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
@@ -231,8 +272,10 @@ fun VideoPlayerScreen(
                         }
                     )
                 }
+                    } else Modifier
+                )
                 .then(
-                    if (effects.videoEffectsEnabled) {
+                    if (!isInPipMode && effects.videoEffectsEnabled) {
                         Modifier.pointerInput(effects.gestureSensitivity) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -312,7 +355,7 @@ fun VideoPlayerScreen(
 
         // Double-Tap -10s / +10s Visual Feedback
         AnimatedVisibility(
-            visible = doubleTapSide != 0,
+            visible = !isInPipMode && doubleTapSide != 0,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -343,7 +386,7 @@ fun VideoPlayerScreen(
 
         // Brightness / Volume / Scrubbing HUD Pill
         AnimatedVisibility(
-            visible = activeHud != VideoHudType.NONE,
+            visible = !isInPipMode && activeHud != VideoHudType.NONE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -390,7 +433,7 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = !isInPipMode && controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -418,10 +461,7 @@ fun VideoPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(onClick = {
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                            onBack()
-                        }) {
+                        IconButton(onClick = handleNavigateBack) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver", tint = Color.White)
                         }
                         Text(
@@ -434,26 +474,73 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    // Minimize to Background Audio Button
-                    LiquidGlassCard(
-                        cornerRadius = 14.dp,
-                        onClick = {
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                            onMinimizeToAudio()
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        LiquidGlassCard(
+                            cornerRadius = 14.dp,
+                            onClick = {
+                                haptics.tick()
+                                onCycleResizeOption()
+                            }
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = "Minimizar a audio",
-                                tint = palette.accentSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Solo audio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AspectRatio,
+                                    contentDescription = "Modo de ajuste",
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(resizeOption.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        // Minimize to Background Audio Button
+                        LiquidGlassCard(
+                            cornerRadius = 14.dp,
+                            onClick = {
+                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                onMinimizeToAudio()
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Headphones,
+                                    contentDescription = "Minimizar a audio",
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Solo audio", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        LiquidGlassCard(
+                            cornerRadius = 14.dp,
+                            onClick = {
+                                haptics.tick()
+                                onEnterPip()
+                            }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PictureInPictureAlt,
+                                    contentDescription = "Imagen en imagen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }

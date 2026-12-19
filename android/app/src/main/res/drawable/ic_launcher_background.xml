@@ -13,9 +13,33 @@
                 android:startX="0"
                 android:startY="0"
                 android:type="linear">
-                <item android:color="#06122E" android:offset="0.0" />
-                <item android:color="#0C2150" android:offset="0.55" />
-                <item android:color="#1A1748" android:offset="1.0" />
+                <item android:color="#050B1D" android:offset="0.0" />
+                <item android:color="#0C1F4A" android:offset="0.52" />
+                <item android:color="#191345" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="26"
+                android:centerY="24"
+                android:gradientRadius="62"
+                android:type="radial">
+                <item android:color="#3847D4FF" android:offset="0.0" />
+                <item android:color="#0047D4FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="84"
+                android:centerY="84"
+                android:gradientRadius="64"
+                android:type="radial">
+                <item android:color="#409C5CFF" android:offset="0.0" />
+                <item android:color="#009C5CFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

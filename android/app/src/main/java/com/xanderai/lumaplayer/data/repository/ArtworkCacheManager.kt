@@ -6,12 +6,14 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
+import com.xanderai.lumaplayer.data.model.CustomBackgroundType
 import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -21,6 +23,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import kotlin.math.max
+import kotlin.math.min
+
+sealed interface BackgroundMediaSaveResult {
+    data class Success(val filePath: String, val type: CustomBackgroundType) : BackgroundMediaSaveResult
+    data class Error(val reason: String) : BackgroundMediaSaveResult
+}
 
 class ArtworkCacheManager(private val context: Context) {
 
@@ -116,21 +124,172 @@ class ArtworkCacheManager(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun savePersistentBackgroundImage(sourceUri: Uri): String? = withContext(Dispatchers.IO) {
+    suspend fun savePersistentBackgroundImage(sourceUri: Uri): String? {
+        return when (val result = savePersistentBackgroundMedia(sourceUri)) {
+            is BackgroundMediaSaveResult.Success -> result.filePath
+            is BackgroundMediaSaveResult.Error -> null
+        }
+    }
+
+    suspend fun savePersistentBackgroundMedia(sourceUri: Uri): BackgroundMediaSaveResult = withContext(Dispatchers.IO) {
+        val maxBytes = 15L * 1024L * 1024L
+        val maxVideoDurationMs = 15_000L
+
+        val resolver = context.contentResolver
+        val reportedSize = runCatching {
+            resolver.query(sourceUri, arrayOf(OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else -1L
+                } else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+
+        if (reportedSize > maxBytes) {
+            return@withContext BackgroundMediaSaveResult.Error(
+                "El archivo supera el límite máximo de 15 MB para mantener la fluidez de la interfaz."
+            )
+        }
+
+        val mime = resolver.getType(sourceUri)?.lowercase().orEmpty()
+        val uriLower = sourceUri.toString().lowercase()
         val bgDir = File(context.filesDir, "custom_backgrounds").apply { mkdirs() }
-        bgDir.listFiles()?.forEach { it.delete() }
-        val destFile = File(bgDir, "luma_bg_${System.currentTimeMillis()}.jpg")
-        runCatching {
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                val raw = input.readBytes()
-                val bmp = decodeScaledBitmap(raw, 1920) ?: return@use null
-                FileOutputStream(destFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                bmp.recycle()
-                destFile.absolutePath
+        val tempFile = File(bgDir, "staging_${System.currentTimeMillis()}.tmp")
+
+        try {
+            val copiedBytes = resolver.openInputStream(sourceUri)?.use { input ->
+                copyWithLimit(input, tempFile, maxBytes)
+            } ?: return@withContext BackgroundMediaSaveResult.Error("No se pudo abrir el archivo seleccionado.")
+
+            if (copiedBytes < 0L) {
+                tempFile.delete()
+                return@withContext BackgroundMediaSaveResult.Error(
+                    "El archivo supera el límite máximo de 15 MB."
+                )
             }
-        }.getOrNull()
+
+            val header = ByteArray(12)
+            val headerLen = tempFile.inputStream().use { it.read(header) }
+            val isGifHeader = headerLen >= 6 && (
+                (header[0] == 'G'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte() &&
+                    header[3] == '8'.code.toByte() && (header[4] == '7'.code.toByte() || header[4] == '9'.code.toByte()) &&
+                    header[5] == 'a'.code.toByte())
+                )
+            val isVideo = mime.startsWith("video/") ||
+                uriLower.endsWith(".mp4") || uriLower.endsWith(".webm") || uriLower.endsWith(".mkv") ||
+                uriLower.endsWith(".mov") || uriLower.endsWith(".3gp")
+            val isGif = isGifHeader || mime == "image/gif" || uriLower.endsWith(".gif")
+
+            return@withContext when {
+                isVideo -> {
+                    val retriever = MediaMetadataRetriever()
+                    val validation = try {
+                        retriever.setDataSource(tempFile.absolutePath)
+                        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0L
+                        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                            ?.toIntOrNull() ?: 0
+                        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                            ?.toIntOrNull() ?: 0
+                        val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                        if (hasVideo == null && (w <= 0 || h <= 0)) {
+                            "El vídeo seleccionado no contiene una pista visual compatible."
+                        } else if (durationMs <= 0L || durationMs > maxVideoDurationMs) {
+                            "La duración del vídeo debe ser de máximo 15 segundos para evitar consumo excesivo."
+                        } else if (max(w, h) > 1920 || min(w, h) > 1080) {
+                            "La resolución máxima permitida para fondos de vídeo es 1080p (1920×1080)."
+                        } else {
+                            null
+                        }
+                    } catch (_: Exception) {
+                        "No se pudo validar el formato o la duración del vídeo seleccionado."
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+
+                    if (validation != null) {
+                        tempFile.delete()
+                        BackgroundMediaSaveResult.Error(validation)
+                    } else {
+                        val ext = when {
+                            mime.contains("webm") -> "webm"
+                            mime.contains("matroska") || mime.contains("mkv") -> "mkv"
+                            else -> "mp4"
+                        }
+                        val destFile = File(bgDir, "luma_bg_${System.currentTimeMillis()}.$ext")
+                        bgDir.listFiles()?.filter { it != tempFile }?.forEach { it.delete() }
+                        if (!tempFile.renameTo(destFile)) {
+                            tempFile.copyTo(destFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                        BackgroundMediaSaveResult.Success(destFile.absolutePath, CustomBackgroundType.VIDEO)
+                    }
+                }
+                isGif -> {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        tempFile.delete()
+                        BackgroundMediaSaveResult.Error("El GIF seleccionado está dañado o no es compatible.")
+                    } else if (max(bounds.outWidth, bounds.outHeight) > 4096) {
+                        tempFile.delete()
+                        BackgroundMediaSaveResult.Error("La resolución del GIF es demasiado alta para usarse como fondo fluido.")
+                    } else {
+                        val destFile = File(bgDir, "luma_bg_${System.currentTimeMillis()}.gif")
+                        bgDir.listFiles()?.filter { it != tempFile }?.forEach { it.delete() }
+                        if (!tempFile.renameTo(destFile)) {
+                            tempFile.copyTo(destFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                        BackgroundMediaSaveResult.Success(destFile.absolutePath, CustomBackgroundType.GIF)
+                    }
+                }
+                else -> {
+                    val raw = tempFile.readBytes()
+                    tempFile.delete()
+                    val bmp = decodeScaledBitmap(raw, 1920)
+                        ?: return@withContext BackgroundMediaSaveResult.Error("El archivo de imagen no es válido o no se pudo decodificar.")
+                    val destFile = File(bgDir, "luma_bg_${System.currentTimeMillis()}.jpg")
+                    bgDir.listFiles()?.forEach { it.delete() }
+                    try {
+                        FileOutputStream(destFile).use { out ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        }
+                        BackgroundMediaSaveResult.Success(destFile.absolutePath, CustomBackgroundType.IMAGE)
+                    } catch (_: Exception) {
+                        destFile.delete()
+                        BackgroundMediaSaveResult.Error("No se pudo guardar la imagen de fondo.")
+                    } finally {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            tempFile.delete()
+            BackgroundMediaSaveResult.Error("Error al procesar el archivo seleccionado.")
+        }
+    }
+
+    fun clearCustomBackgrounds() {
+        runCatching {
+            val bgDir = File(context.filesDir, "custom_backgrounds")
+            bgDir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun copyWithLimit(input: InputStream, dest: File, maxBytes: Long): Long {
+        var total = 0L
+        val buffer = ByteArray(8192)
+        FileOutputStream(dest).use { out ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return -1L
+                out.write(buffer, 0, read)
+            }
+        }
+        return total
     }
 
     suspend fun extractDynamicPalette(

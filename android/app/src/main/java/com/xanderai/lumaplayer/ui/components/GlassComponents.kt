@@ -1,9 +1,16 @@
 package com.xanderai.lumaplayer.ui.components
 
+import android.graphics.ImageDecoder
+import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.SweepGradient as AndroidSweepGradient
+import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.TextureView
 import android.view.View
+import android.widget.ImageView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -29,7 +36,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -63,9 +69,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +83,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -87,10 +97,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -108,10 +121,22 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.xanderai.lumaplayer.data.model.CustomBackgroundType
+import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.PlaybackProgress
 import com.xanderai.lumaplayer.data.model.PlaybackUiState
 import com.xanderai.lumaplayer.data.model.VisualizerMode
@@ -181,8 +206,140 @@ fun rememberLumaHaptics(): LumaHapticsController {
 }
 
 @Composable
+fun Modifier.lumaRgbGlowBorder(
+    enabled: Boolean = true,
+    cornerRadius: Dp = 24.dp,
+    borderWidth: Dp = 2.dp,
+    glowSpread: Dp = 10.dp,
+    dynamicPalette: DynamicArtworkPalette? = null,
+    animate: Boolean = true,
+    alphaMultiplier: Float = 1f
+): Modifier {
+    if (!enabled || alphaMultiplier <= 0.01f) return this
+    val effects = LocalLumaEffects.current
+    val palette = LocalLumaPalette.current
+    if (!effects.effectiveLighting) return this
+
+    val hasArt = dynamicPalette?.hasArtwork == true
+    val targetC0 = if (hasArt) dynamicPalette!!.secondary else palette.accentSecondary
+    val targetC1 = if (hasArt) dynamicPalette!!.primary else Color(0xFF4285F4)
+    val targetC2 = if (hasArt) dynamicPalette!!.accent else Color(0xFF9B72CB)
+    val targetC3 = if (hasArt) dynamicPalette!!.complementary else Color(0xFFD96570)
+
+    val c0 by animateColorAsState(targetC0, tween(effects.duration(850)), label = "rgb_c0")
+    val c1 by animateColorAsState(targetC1, tween(effects.duration(850)), label = "rgb_c1")
+    val c2 by animateColorAsState(targetC2, tween(effects.duration(850)), label = "rgb_c2")
+    val c3 by animateColorAsState(targetC3, tween(effects.duration(850)), label = "rgb_c3")
+
+    val shouldSpin = animate && effects.effectiveAnimations && !effects.batterySaverMode
+    val rotationDeg = if (shouldSpin) {
+        val infiniteTransition = rememberInfiniteTransition(label = "luma_rgb_border")
+        val cycleMs = (4200f / effects.transitionSpeed.coerceIn(0.6f, 1.5f)).toInt().coerceIn(2400, 7500)
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = cycleMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "rgb_angle"
+        ).value
+    } else {
+        28f
+    }
+
+    val aMul = alphaMultiplier.coerceIn(0f, 1f)
+    val outerAlpha = (if (palette.isDark) 0.14f else 0.11f) * aMul
+    val midAlpha = (if (palette.isDark) 0.28f else 0.21f) * aMul
+    val borderAlpha = (if (palette.isDark) 0.94f else 0.86f) * aMul
+
+    return this.drawWithCache {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val radiusPx = cornerRadius.toPx()
+        val borderPx = borderWidth.toPx().coerceAtLeast(1.5f)
+        val spreadPx = glowSpread.toPx().coerceAtLeast(4f)
+
+        val sweepColors = intArrayOf(
+            c0.toArgb(),
+            c1.toArgb(),
+            c2.toArgb(),
+            c3.toArgb(),
+            c0.toArgb()
+        )
+        val sweepPositions = floatArrayOf(0f, 0.25f, 0.50f, 0.75f, 1f)
+        val sweepShader = AndroidSweepGradient(cx, cy, sweepColors, sweepPositions)
+        val shaderMatrix = AndroidMatrix()
+
+        val outerPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = spreadPx * 1.55f
+            alpha = (outerAlpha * 255).toInt().coerceIn(0, 255)
+            shader = sweepShader
+        }
+        val midPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = spreadPx * 0.75f
+            alpha = (midAlpha * 255).toInt().coerceIn(0, 255)
+            shader = sweepShader
+        }
+        val crispPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = borderPx
+            alpha = (borderAlpha * 255).toInt().coerceIn(0, 255)
+            shader = sweepShader
+        }
+
+        onDrawWithContent {
+            shaderMatrix.setRotate(rotationDeg, cx, cy)
+            sweepShader.setLocalMatrix(shaderMatrix)
+
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                if (spreadPx > 1f) {
+                    native.drawRoundRect(
+                        -borderPx * 0.35f,
+                        -borderPx * 0.35f,
+                        size.width + borderPx * 0.35f,
+                        size.height + borderPx * 0.35f,
+                        radiusPx + borderPx * 0.35f,
+                        radiusPx + borderPx * 0.35f,
+                        outerPaint
+                    )
+                    native.drawRoundRect(
+                        0f,
+                        0f,
+                        size.width,
+                        size.height,
+                        radiusPx,
+                        radiusPx,
+                        midPaint
+                    )
+                }
+            }
+
+            drawContent()
+
+            drawIntoCanvas { canvas ->
+                val halfStroke = borderPx / 2f
+                canvas.nativeCanvas.drawRoundRect(
+                    halfStroke,
+                    halfStroke,
+                    size.width - halfStroke,
+                    size.height - halfStroke,
+                    (radiusPx - halfStroke).coerceAtLeast(2f),
+                    (radiusPx - halfStroke).coerceAtLeast(2f),
+                    crispPaint
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun LumaBackdrop(
     customBackgroundPath: String? = null,
+    customBackgroundType: CustomBackgroundType = CustomBackgroundType.NONE,
     backgroundBlur: Float = 0.35f,
     backgroundDim: Float = 0.42f,
     backgroundBrightness: Float = 1.0f,
@@ -193,6 +350,7 @@ fun LumaBackdrop(
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val backdropLayer = rememberGraphicsLayer()
 
     val transition = rememberInfiniteTransition(label = "luma_waves")
@@ -231,6 +389,22 @@ fun LumaBackdrop(
     val bgFile = remember(customBackgroundPath) {
         customBackgroundPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
     }
+    val resolvedBgType = remember(bgFile, customBackgroundType) {
+        if (bgFile == null) {
+            CustomBackgroundType.NONE
+        } else if (customBackgroundType != CustomBackgroundType.NONE) {
+            customBackgroundType
+        } else {
+            val lower = bgFile.name.lowercase()
+            when {
+                lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov") || lower.endsWith(".3gp") ->
+                    CustomBackgroundType.VIDEO
+                lower.endsWith(".gif") -> CustomBackgroundType.GIF
+                else -> CustomBackgroundType.IMAGE
+            }
+        }
+    }
+
     val bgGradientBrush = remember(palette.backgroundTop, palette.backgroundMid, palette.backgroundBottom) {
         Brush.verticalGradient(
             colors = listOf(
@@ -247,19 +421,35 @@ fun LumaBackdrop(
             }
         )
     }
-    val bgImageRequest = remember(context, bgFile, effects.effectiveAnimations) {
-        bgFile?.let {
+    val bgImageRequest = remember(context, bgFile, resolvedBgType, effects.effectiveAnimations) {
+        if (bgFile != null && (resolvedBgType == CustomBackgroundType.IMAGE ||
+                (resolvedBgType == CustomBackgroundType.GIF && Build.VERSION.SDK_INT < Build.VERSION_CODES.P))
+        ) {
             ImageRequest.Builder(context)
-                .data(it)
+                .data(bgFile)
                 .crossfade(effects.effectiveAnimations)
                 .allowRgb565(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .build()
+        } else {
+            null
+        }
+    }
+
+    val bgBlurModifier = if (backgroundBlur > 0.02f && !effects.batterySaverMode) {
+        Modifier.blur((backgroundBlur * 30f).dp)
+    } else Modifier
+
+    val dimColor = remember(palette.isDark, backgroundDim) {
+        if (palette.isDark) {
+            Color.Black.copy(alpha = backgroundDim.coerceIn(0.08f, 0.88f))
+        } else {
+            Color.White.copy(alpha = (backgroundDim * 0.72f).coerceIn(0.05f, 0.75f))
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Layer 0: Recorded live backdrop (photo + animated color orbs) used for real card blur refraction
+        // Layer 0: Recorded live backdrop (image/GIF/video + animated color orbs) used for real card blur refraction
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -271,27 +461,45 @@ fun LumaBackdrop(
                 }
                 .background(bgGradientBrush)
         ) {
-            if (bgImageRequest != null) {
-                AsyncImage(
-                    model = bgImageRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = brightnessFilter,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (backgroundBlur > 0.02f && !effects.batterySaverMode) {
-                                Modifier.blur((backgroundBlur * 30f).dp)
-                            } else Modifier
+            if (bgFile != null) {
+                when (resolvedBgType) {
+                    CustomBackgroundType.VIDEO -> {
+                        LoopingMutedVideoBackground(
+                            videoFile = bgFile,
+                            shouldPlay = effects.effectiveAnimations && !effects.batterySaverMode,
+                            brightness = backgroundBrightness,
+                            lifecycleOwner = lifecycleOwner,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(bgBlurModifier)
                         )
-                )
-                val dimColor = remember(palette.isDark, backgroundDim) {
-                    if (palette.isDark) {
-                        Color.Black.copy(alpha = backgroundDim.coerceIn(0.08f, 0.88f))
-                    } else {
-                        Color.White.copy(alpha = (backgroundDim * 0.72f).coerceIn(0.05f, 0.75f))
+                    }
+                    CustomBackgroundType.GIF if Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                        AnimatedGifBackground(
+                            gifFile = bgFile,
+                            shouldAnimate = effects.effectiveAnimations && !effects.batterySaverMode,
+                            brightness = backgroundBrightness,
+                            lifecycleOwner = lifecycleOwner,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(bgBlurModifier)
+                        )
+                    }
+                    else -> {
+                        if (bgImageRequest != null) {
+                            AsyncImage(
+                                model = bgImageRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = brightnessFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(bgBlurModifier)
+                            )
+                        }
                     }
                 }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -339,6 +547,203 @@ fun LumaBackdrop(
 }
 
 @Composable
+private fun LoopingMutedVideoBackground(
+    videoFile: File,
+    shouldPlay: Boolean,
+    brightness: Float,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var videoWidth by remember(videoFile.absolutePath) { mutableStateOf(0) }
+    var videoHeight by remember(videoFile.absolutePath) { mutableStateOf(0) }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+
+    val exoPlayer = remember(videoFile.absolutePath) {
+        val noFocusAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context).build().apply {
+            setAudioAttributes(noFocusAttributes, false)
+            volume = 0f
+            repeatMode = Player.REPEAT_MODE_ALL
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
+            prepare()
+            playWhenReady = shouldPlay
+        }
+    }
+
+    fun applyCenterCropTransform(tv: TextureView, vW: Int, vH: Int) {
+        if (vW <= 0 || vH <= 0 || tv.width <= 0 || tv.height <= 0) return
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        val sx = viewW / vW.toFloat()
+        val sy = viewH / vH.toFloat()
+        val maxScale = maxOf(sx, sy)
+        val scaleX = (vW * maxScale) / viewW
+        val scaleY = (vH * maxScale) / viewH
+        val matrix = AndroidMatrix().apply {
+            setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoWidth = videoSize.width
+                videoHeight = videoSize.height
+                textureViewRef?.let { tv ->
+                    applyCenterCropTransform(tv, videoSize.width, videoSize.height)
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.clearVideoTextureView(textureViewRef)
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, shouldPlay) {
+        exoPlayer.playWhenReady = shouldPlay
+        if (shouldPlay && !exoPlayer.isPlaying) {
+            exoPlayer.play()
+        } else if (!shouldPlay && exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer, shouldPlay) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    exoPlayer.playWhenReady = shouldPlay
+                    if (shouldPlay) exoPlayer.play()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    exoPlayer.pause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    textureViewRef = this
+                    exoPlayer.setVideoTextureView(this)
+                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                        (v as? TextureView)?.let { tv ->
+                            applyCenterCropTransform(tv, videoWidth, videoHeight)
+                        }
+                    }
+                }
+            },
+            update = { tv ->
+                textureViewRef = tv
+                exoPlayer.setVideoTextureView(tv)
+                applyCenterCropTransform(tv, videoWidth, videoHeight)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (brightness < 0.99f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (1f - brightness).coerceIn(0f, 0.65f)))
+            )
+        } else if (brightness > 1.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = ((brightness - 1f) * 0.55f).coerceIn(0f, 0.35f)))
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedGifBackground(
+    gifFile: File,
+    shouldAnimate: Boolean,
+    brightness: Float,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    modifier: Modifier = Modifier
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+
+    val animatedDrawable = remember(gifFile.absolutePath, gifFile.lastModified()) {
+        runCatching {
+            val source = ImageDecoder.createSource(gifFile)
+            ImageDecoder.decodeDrawable(source)
+        }.getOrNull()
+    }
+
+    DisposableEffect(lifecycleOwner, animatedDrawable, shouldAnimate) {
+        val anim = animatedDrawable as? AnimatedImageDrawable
+        if (shouldAnimate) anim?.start() else anim?.stop()
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> if (shouldAnimate) anim?.start()
+                Lifecycle.Event.ON_STOP -> anim?.stop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            anim?.stop()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    Box(modifier = modifier) {
+        if (animatedDrawable != null) {
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setImageDrawable(animatedDrawable)
+                        val anim = animatedDrawable as? AnimatedImageDrawable
+                        if (shouldAnimate) anim?.start() else anim?.stop()
+                    }
+                },
+                update = { iv ->
+                    if (iv.drawable !== animatedDrawable) {
+                        iv.setImageDrawable(animatedDrawable)
+                    }
+                    val anim = animatedDrawable as? AnimatedImageDrawable
+                    if (shouldAnimate) anim?.start() else anim?.stop()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (brightness < 0.99f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (1f - brightness).coerceIn(0f, 0.65f)))
+            )
+        } else if (brightness > 1.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = ((brightness - 1f) * 0.55f).coerceIn(0f, 0.35f)))
+            )
+        }
+    }
+}
+
+@Composable
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 22.dp,
@@ -346,6 +751,7 @@ fun LiquidGlassCard(
     tier: LumaGlassTier = LumaGlassTier.CARD,
     useContentBackdrop: Boolean = (tier == LumaGlassTier.DOCK || tier == LumaGlassTier.MODAL),
     enableBackdropBlur: Boolean = (tier == LumaGlassTier.DOCK || tier == LumaGlassTier.MODAL || strong),
+    borderColors: List<Color>? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -385,10 +791,10 @@ fun LiquidGlassCard(
         if (effects.effectiveLighting) {
             Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.56f),
-                    Color.White.copy(alpha = if (palette.isDark) 0.04f else 0.14f),
+                    Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.58f),
+                    Color.White.copy(alpha = if (palette.isDark) 0.05f else 0.16f),
                     Color.Transparent,
-                    palette.accentSecondary.copy(alpha = if (palette.isDark) 0.09f else 0.10f)
+                    palette.accentSecondary.copy(alpha = if (palette.isDark) 0.10f else 0.12f)
                 )
             )
         } else {
@@ -396,16 +802,15 @@ fun LiquidGlassCard(
         }
     }
 
-    val borderStroke = remember(palette, effects.effectiveLighting) {
+    val borderStroke = remember(palette, effects.effectiveLighting, borderColors) {
+        val strokeColors = borderColors?.takeIf { it.size >= 2 } ?: listOf(
+            palette.glassHighlightBorder.copy(alpha = if (effects.effectiveLighting) 0.85f else 0.4f),
+            palette.glassSubtleBorder,
+            palette.accentSecondary.copy(alpha = if (effects.effectiveLighting) 0.36f else 0.18f)
+        )
         BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    palette.glassHighlightBorder.copy(alpha = if (effects.effectiveLighting) 0.85f else 0.4f),
-                    palette.glassSubtleBorder,
-                    palette.accentSecondary.copy(alpha = if (effects.effectiveLighting) 0.34f else 0.16f)
-                )
-            )
+            width = if (borderColors != null) 1.35.dp else 1.dp,
+            brush = Brush.linearGradient(colors = strokeColors)
         )
     }
 
@@ -508,22 +913,87 @@ fun LumaLogoMark(size: Dp = 32.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val path = Path().apply {
-            moveTo(w * 0.24f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.50f)
-            lineTo(w * 0.24f, h * 0.84f)
+        val center = Offset(w / 2f, h / 2f)
+        val ringRadius = w * 0.44f
+
+        // Outer Liquid Glass spectral RGB halo ring
+        drawCircle(
+            brush = Brush.sweepGradient(
+                colors = listOf(
+                    Color(0xFF64E7FF),
+                    Color(0xFF4F8CFF),
+                    Color(0xFFA66BFF),
+                    Color(0xFFFF6EC7),
+                    Color(0xFF64E7FF)
+                ),
+                center = center
+            ),
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = (w * 0.065f).coerceAtLeast(1.8f))
+        )
+
+        // Subtle inner frosted disc
+        drawCircle(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.45f),
+                    palette.accentSecondary.copy(alpha = 0.12f),
+                    Color.Transparent
+                )
+            ),
+            radius = w * 0.38f,
+            center = center
+        )
+
+        // Acoustic side arcs
+        val arcStroke = (w * 0.052f).coerceAtLeast(1.4f)
+        drawArc(
+            color = Color(0xFF7BE8FF).copy(alpha = 0.90f),
+            startAngle = 148f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(w * 0.17f, h * 0.23f),
+            size = Size(w * 0.22f, h * 0.54f),
+            style = Stroke(width = arcStroke, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = Color(0xFFC084FC).copy(alpha = 0.90f),
+            startAngle = -32f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(w * 0.61f, h * 0.23f),
+            size = Size(w * 0.22f, h * 0.54f),
+            style = Stroke(width = arcStroke, cap = StrokeCap.Round)
+        )
+
+        // Luminous Liquid Glass play prism
+        val prismPath = Path().apply {
+            moveTo(w * 0.36f, h * 0.27f)
+            lineTo(w * 0.72f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.73f)
             close()
         }
         drawPath(
-            path = path,
+            path = prismPath,
             brush = Brush.linearGradient(
-                colors = listOf(palette.accentSecondary, palette.accentPrimary, Color(0xFF8C6BFF))
+                colors = listOf(Color(0xFF8DF1FF), palette.accentPrimary, Color(0xFFB26EFF))
             )
         )
+        val facetPath = Path().apply {
+            moveTo(w * 0.37f, h * 0.29f)
+            lineTo(w * 0.68f, h * 0.50f)
+            lineTo(w * 0.37f, h * 0.51f)
+            close()
+        }
         drawPath(
-            path = path,
-            color = Color.White.copy(alpha = 0.78f),
-            style = Stroke(width = w * 0.06f, cap = StrokeCap.Round)
+            path = facetPath,
+            color = Color.White.copy(alpha = 0.28f)
+        )
+        drawPath(
+            path = prismPath,
+            color = Color.White.copy(alpha = 0.84f),
+            style = Stroke(width = (w * 0.042f).coerceAtLeast(1.2f), cap = StrokeCap.Round)
         )
     }
 }
@@ -617,144 +1087,187 @@ fun MiniPlayerBar(
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dynamicPalette: DynamicArtworkPalette? = null,
+    onPrevious: (() -> Unit)? = null
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
     if (playbackState.currentMediaId == null) return
 
-    var verticalDragAccum by remember { mutableFloatStateOf(0f) }
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
     val animDuration = effects.duration(260)
 
-    LiquidGlassCard(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .pointerInput(playbackState.currentMediaId) {
-                detectVerticalDragGestures(
-                    onDragStart = { verticalDragAccum = 0f },
-                    onDragEnd = {
-                        if (verticalDragAccum < -42f) {
-                            haptics.impact()
-                            onOpenPlayer()
-                        }
-                        verticalDragAccum = 0f
-                    },
-                    onDragCancel = { verticalDragAccum = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        verticalDragAccum += dragAmount
-                    }
-                )
-            },
-        cornerRadius = 22.dp,
-        strong = true,
-        tier = LumaGlassTier.DOCK,
-        useContentBackdrop = true,
-        onClick = {
-            haptics.tick()
-            onOpenPlayer()
-        }
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .lumaRgbGlowBorder(
+                enabled = true,
+                cornerRadius = 24.dp,
+                borderWidth = 2.dp,
+                glowSpread = 11.dp,
+                dynamicPalette = dynamicPalette,
+                animate = playbackState.isPlaying || effects.effectiveAnimations,
+                alphaMultiplier = if (playbackState.isPlaying) 1f else 0.68f
+            )
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimatedContent(
-                    targetState = Triple(
-                        playbackState.currentMediaId,
-                        playbackState.currentTitle,
-                        playbackState.currentArtUri
-                    ),
-                    transitionSpec = {
-                        if (!effects.effectiveAnimations) {
-                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                        } else {
-                            (slideInHorizontally(tween(animDuration)) { it / 5 } + fadeIn(tween(animDuration)))
-                                .togetherWith(
-                                    slideOutHorizontally(tween(animDuration)) { -it / 5 } + fadeOut(tween(animDuration / 2))
-                                )
+        LiquidGlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(playbackState.currentMediaId, onPrevious != null) {
+                    detectDragGestures(
+                        onDragStart = {
+                            dragAccumX = 0f
+                            dragAccumY = 0f
+                        },
+                        onDragEnd = {
+                            val absX = abs(dragAccumX)
+                            val absY = abs(dragAccumY)
+                            if (absY > absX && dragAccumY < -42f) {
+                                haptics.impact()
+                                onOpenPlayer()
+                            } else if (absX > absY) {
+                                if (dragAccumX < -64f) {
+                                    haptics.tick()
+                                    onNext()
+                                } else if (dragAccumX > 64f && onPrevious != null) {
+                                    haptics.tick()
+                                    onPrevious()
+                                }
+                            }
+                            dragAccumX = 0f
+                            dragAccumY = 0f
+                        },
+                        onDragCancel = {
+                            dragAccumX = 0f
+                            dragAccumY = 0f
+                        },
+                        onDrag = { _, dragAmount ->
+                            dragAccumX += dragAmount.x
+                            dragAccumY += dragAmount.y
                         }
-                    },
-                    label = "mini_track_transition",
-                    modifier = Modifier.weight(1f)
-                ) { (_, title, artUri) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ArtworkThumbnail(
-                            artUri = artUri,
-                            title = title,
-                            modifier = Modifier.size(44.dp),
-                            cornerRadius = 12.dp,
-                            targetSizeDp = 44.dp
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = title.ifBlank { "Sin título" },
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (playbackState.videoMinimizedToAudio) {
-                                    "${playbackState.currentSubtitle} · Audio en segundo plano"
-                                } else {
-                                    playbackState.currentSubtitle.ifBlank { "Luma Player" }
-                                },
-                                color = palette.textSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = {
-                        haptics.tick()
-                        onTogglePlayPause()
-                    }
+                    )
+                },
+            cornerRadius = 24.dp,
+            strong = true,
+            tier = LumaGlassTier.DOCK,
+            useContentBackdrop = true,
+            onClick = {
+                haptics.tick()
+                onOpenPlayer()
+            }
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     AnimatedContent(
-                        targetState = playbackState.isPlaying,
+                        targetState = Triple(
+                            playbackState.currentMediaId,
+                            playbackState.currentTitle,
+                            playbackState.currentArtUri
+                        ),
                         transitionSpec = {
-                            (scaleIn(tween(effects.duration(160)), initialScale = 0.75f) + fadeIn(tween(effects.duration(140))))
-                                .togetherWith(scaleOut(tween(effects.duration(120))) + fadeOut(tween(effects.duration(120))))
+                            if (!effects.effectiveAnimations) {
+                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                            } else {
+                                (slideInHorizontally(tween(animDuration)) { it / 5 } + fadeIn(tween(animDuration)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(animDuration)) { -it / 5 } + fadeOut(tween(animDuration / 2))
+                                    )
+                            }
                         },
-                        label = "mini_play_icon"
-                    ) { playing ->
+                        label = "mini_track_transition",
+                        modifier = Modifier.weight(1f)
+                    ) { (_, title, artUri) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkThumbnail(
+                                artUri = artUri,
+                                title = title,
+                                modifier = Modifier.size(48.dp),
+                                cornerRadius = 13.dp,
+                                targetSizeDp = 48.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title.ifBlank { "Sin título" },
+                                    color = palette.textPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (playbackState.videoMinimizedToAudio) {
+                                        "${playbackState.currentSubtitle} · Audio en segundo plano"
+                                    } else {
+                                        playbackState.currentSubtitle.ifBlank { "Luma Player" }
+                                    },
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (playbackState.isPlaying) {
+                        MiniEqualizerIndicator(
+                            isPlaying = true,
+                            accentColor = dynamicPalette?.takeIf { it.hasArtwork }?.secondary ?: palette.accentSecondary,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            onTogglePlayPause()
+                        }
+                    ) {
+                        AnimatedContent(
+                            targetState = playbackState.isPlaying,
+                            transitionSpec = {
+                                (scaleIn(tween(effects.duration(160)), initialScale = 0.75f) + fadeIn(tween(effects.duration(140))))
+                                    .togetherWith(scaleOut(tween(effects.duration(120))) + fadeOut(tween(effects.duration(120))))
+                            },
+                            label = "mini_play_icon"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playing) "Pausar" else "Reproducir",
+                                tint = palette.textPrimary
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            onNext()
+                        }
+                    ) {
                         Icon(
-                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playing) "Pausar" else "Reproducir",
-                            tint = palette.textPrimary
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = palette.textSecondary
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        haptics.tick()
-                        onNext()
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Siguiente",
-                        tint = palette.textSecondary
-                    )
-                }
+                MiniPlayerProgressTrack(
+                    progressFlow = progressFlow,
+                    fallbackDurationMs = playbackState.durationMs
+                )
             }
-
-            MiniPlayerProgressTrack(
-                progressFlow = progressFlow,
-                fallbackDurationMs = playbackState.durationMs
-            )
         }
     }
 }

@@ -517,6 +517,21 @@ class PlaybackController(
         _uiState.update { it.copy(videoMinimizedToAudio = minimized) }
     }
 
+    fun pauseVideoOnExit() {
+        val controller = mediaController
+        if (_uiState.value.currentKind == MediaKind.VIDEO) {
+            if (controller != null && controller.isPlaying) {
+                controller.pause()
+            } else {
+                LumaMediaService.activePlayer?.let { active ->
+                    if (active.isPlaying) active.pause()
+                }
+            }
+            _uiState.update { it.copy(videoMinimizedToAudio = false, isPlaying = false) }
+            persistSessionSnapshot()
+        }
+    }
+
     fun startSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
         if (minutes <= 0) {

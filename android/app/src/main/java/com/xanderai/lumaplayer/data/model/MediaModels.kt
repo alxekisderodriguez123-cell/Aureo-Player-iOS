@@ -68,6 +68,19 @@ enum class AccentPreset(
     SILVER("silver", "Platino", 0xFFB8C7E0, 0xFFE6EEF9)
 }
 
+enum class CustomBackgroundType(val label: String) {
+    NONE("Predeterminado"),
+    IMAGE("Imagen"),
+    GIF("GIF animado"),
+    VIDEO("Vídeo en bucle")
+}
+
+enum class VideoResizeOption(val label: String) {
+    FIT("Ajustar"),
+    FILL("Rellenar"),
+    ZOOM("Adaptar")
+}
+
 enum class LibraryViewStyle(val label: String, val subtitle: String) {
     COVER_FLOW("Cover Flow 3D", "Carrusel horizontal destacado con perspectiva 3D"),
     VERTICAL_WHEEL("Rueda Vertical 3D", "Tarjetas verticales con profundidad y enfoque central"),
@@ -131,8 +144,29 @@ data class VideoItem(
     val dateAddedSec: Long,
     val folderName: String,
     val filePath: String = "",
-    val mimeType: String = "video/mp4"
-)
+    val mimeType: String = "video/mp4",
+    val relativePath: String = "",
+    val bucketId: Long = 0L
+) {
+    val detectedSource: String
+        get() {
+            val haystack = "$relativePath $filePath $folderName".lowercase()
+            return when {
+                "snaptube" in haystack -> "Snaptube"
+                "youtube" in haystack || "revanced" in haystack || "newpipe" in haystack -> "YouTube"
+                "google" in haystack || "photos" in haystack -> "Google"
+                "whatsapp" in haystack -> "WhatsApp"
+                "telegram" in haystack -> "Telegram"
+                "tiktok" in haystack -> "TikTok"
+                "instagram" in haystack -> "Instagram"
+                "screen" in haystack || "captur" in haystack || "record" in haystack -> "Capturas"
+                "dcim" in haystack || "camera" in haystack || "cámara" in haystack -> "Cámara"
+                "download" in haystack || "descarg" in haystack -> "Descargas"
+                folderName.isNotBlank() -> folderName
+                else -> "Local"
+            }
+        }
+}
 
 @Immutable
 data class AlbumGroup(

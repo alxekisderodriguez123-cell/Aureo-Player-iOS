@@ -1,6 +1,7 @@
 package com.xanderai.lumaplayer.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,8 +59,11 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -86,6 +91,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -104,6 +110,7 @@ import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.SortOrder
 import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import com.xanderai.lumaplayer.data.model.applyCustomOrder
+import com.xanderai.lumaplayer.data.repository.MediaShareHelper
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
 import com.xanderai.lumaplayer.ui.components.DragPositionBadge
@@ -116,6 +123,7 @@ import com.xanderai.lumaplayer.ui.components.YouTubeFallbackConfirmDialog
 import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
 import com.xanderai.lumaplayer.ui.components.lumaPinchToZoom
+import com.xanderai.lumaplayer.ui.components.lumaRgbGlowBorder
 import com.xanderai.lumaplayer.ui.components.pinchZoomSurfaceTransform
 import com.xanderai.lumaplayer.ui.components.rememberLazyGridDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
@@ -159,6 +167,7 @@ fun MusicLibraryScreen(
     initialSearchOpen: Boolean = false,
     initialOnlyFavorites: Boolean = false,
     favoritesOnlyMode: Boolean = false,
+    initialSelectedAlbumKey: String? = null,
     onBack: (() -> Unit)? = null,
     onRefresh: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
@@ -175,6 +184,7 @@ fun MusicLibraryScreen(
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
     val haptics = rememberLumaHaptics()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pinchController = rememberPinchZoomController()
 
@@ -209,6 +219,21 @@ fun MusicLibraryScreen(
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var highlightedTrackId by remember { mutableStateOf<Long?>(null) }
     var zoomFeedbackLabel by remember { mutableStateOf<String?>(null) }
+    var selectedAlbumKey by rememberSaveable(initialSelectedAlbumKey) { mutableStateOf(initialSelectedAlbumKey) }
+
+    LaunchedEffect(initialSelectedAlbumKey) {
+        if (!initialSelectedAlbumKey.isNullOrBlank()) {
+            selectedAlbumKey = initialSelectedAlbumKey
+        }
+    }
+
+    val selectedAlbum = remember(albums, selectedAlbumKey) {
+        selectedAlbumKey?.let { key -> albums.find { "${it.albumId}_${it.name}" == key } }
+    }
+
+    BackHandler(enabled = selectedAlbum != null && !favoritesOnlyMode) {
+        selectedAlbumKey = null
+    }
 
     LaunchedEffect(highlightedTrackId) {
         if (highlightedTrackId != null) {
@@ -359,8 +384,44 @@ fun MusicLibraryScreen(
             }
         }
     }
+    val handleShareTrack: (AudioTrack) -> Unit = remember(context) {
+        { track ->
+            haptics.tick()
+            MediaShareHelper.shareAudioTrack(context, track)
+        }
+    }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    if (selectedAlbum != null && !favoritesOnlyMode) {
+        AlbumDetailView(
+            album = selectedAlbum,
+            favoriteIds = favoriteIds,
+            currentPlayingId = currentPlayingId,
+            isPlayingNow = isPlayingNow,
+            activeAccent = resolvedAccent,
+            highlightedTrackId = highlightedTrackId,
+            onBack = { selectedAlbumKey = null },
+            onPlayAlbum = { shuffle ->
+                haptics.impact()
+                val queue = if (shuffle) selectedAlbum.tracks.shuffled() else selectedAlbum.tracks
+                onPlayTracks(queue, 0)
+            },
+            onTrackClick = { idx, track ->
+                haptics.tick()
+                highlightedTrackId = track.id
+                onPlayTracks(selectedAlbum.tracks, idx)
+            },
+            onToggleFavoriteTrack = handleToggleFavorite,
+            onEnqueueNext = onEnqueueNext,
+            onEnqueueEnd = onEnqueueEnd,
+            onRequestAddToPlaylist = handleRequestAddToPlaylist,
+            onShowInfo = handleShowInfo,
+            onEditMetadata = handleEditMetadata,
+            onChangeCover = handleChangeCover,
+            onExcludeFolder = handleExcludeFolder,
+            onShareTrack = handleShareTrack
+        )
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
         // Accessible Header with guaranteed prominent Search button
         Row(
             modifier = Modifier
@@ -874,7 +935,8 @@ fun MusicLibraryScreen(
                                         onShowInfo = handleShowInfo,
                                         onEditMetadata = handleEditMetadata,
                                         onChangeCover = handleChangeCover,
-                                        onExcludeFolder = handleExcludeFolder
+                                        onExcludeFolder = handleExcludeFolder,
+                                        onShareTrack = handleShareTrack
                                     )
                                 } else {
                                     TrackRow(
@@ -898,7 +960,8 @@ fun MusicLibraryScreen(
                                         onShowInfo = handleShowInfo,
                                         onEditMetadata = handleEditMetadata,
                                         onChangeCover = handleChangeCover,
-                                        onExcludeFolder = handleExcludeFolder
+                                        onExcludeFolder = handleExcludeFolder,
+                                        onShareTrack = handleShareTrack
                                     )
                                 }
                             }
@@ -1041,7 +1104,7 @@ fun MusicLibraryScreen(
                                     onClick = {
                                         if (!pinchController.isClickSuppressed() && albumsWheelDragState.draggingKey == null) {
                                             haptics.tick()
-                                            onPlayTracks(album.tracks, 0)
+                                            selectedAlbumKey = "${album.albumId}_${album.name}"
                                         }
                                     },
                                     modifier = Modifier
@@ -1319,7 +1382,8 @@ fun MusicLibraryScreen(
                                             baseCardWidth = 148.dp,
                                             onItemClick = { _, album ->
                                                 if (!pinchController.isClickSuppressed()) {
-                                                    onPlayTracks(album.tracks, 0)
+                                                    haptics.tick()
+                                                    selectedAlbumKey = "${album.albumId}_${album.name}"
                                                 }
                                             },
                                             contentType = "album_featured"
@@ -1396,7 +1460,7 @@ fun MusicLibraryScreen(
                                     onClick = {
                                         if (!pinchController.isClickSuppressed() && albumsGridDragState.draggingKey == null) {
                                             haptics.tick()
-                                            onPlayTracks(album.tracks, 0)
+                                            selectedAlbumKey = "${album.albumId}_${album.name}"
                                         }
                                     },
                                     modifier = Modifier
@@ -2164,6 +2228,7 @@ fun MusicLibraryScreen(
             )
         }
     }
+    }
 
     playlistPickerTrack?.let { targetTrack ->
         AddToPlaylistDialog(
@@ -2393,6 +2458,270 @@ private fun EmptyMediaState(
 }
 
 @Composable
+private fun AlbumDetailView(
+    album: AlbumGroup,
+    favoriteIds: Set<Long>,
+    currentPlayingId: Long?,
+    isPlayingNow: Boolean,
+    activeAccent: Color,
+    highlightedTrackId: Long?,
+    onBack: () -> Unit,
+    onPlayAlbum: (shuffle: Boolean) -> Unit,
+    onTrackClick: (Int, AudioTrack) -> Unit,
+    onToggleFavoriteTrack: (Long) -> Unit,
+    onEnqueueNext: (AudioTrack) -> Unit,
+    onEnqueueEnd: (AudioTrack) -> Unit,
+    onRequestAddToPlaylist: (AudioTrack) -> Unit,
+    onShowInfo: (AudioTrack) -> Unit,
+    onEditMetadata: (AudioTrack) -> Unit,
+    onChangeCover: (AudioTrack) -> Unit,
+    onExcludeFolder: (AudioTrack) -> Unit,
+    onShareTrack: (AudioTrack) -> Unit
+) {
+    val palette = LocalLumaPalette.current
+    val effects = LocalLumaEffects.current
+    val haptics = rememberLumaHaptics()
+    val listState = rememberLazyListState()
+
+    val totalDurationMs = remember(album.tracks) { album.tracks.sumOf { it.durationMs } }
+    val formatSummary = remember(album.tracks) {
+        val mimes = album.tracks.mapNotNull { it.mimeType.substringAfterLast('/').takeIf { ext -> ext.isNotBlank() }?.uppercase() }.distinct()
+        val avgBitrate = album.tracks.mapNotNull { it.bitrateKbps.takeIf { b -> b > 0 } }.average().takeIf { !it.isNaN() }?.toInt()
+        buildList {
+            add("${album.tracks.size} ${if (album.tracks.size == 1) "canción" else "canciones"}")
+            if (totalDurationMs > 0L) add(formatDuration(totalDurationMs))
+            if (mimes.isNotEmpty()) add(mimes.take(2).joinToString("/"))
+            if (avgBitrate != null && avgBitrate > 0) add("$avgBitrate kbps")
+        }.joinToString(" · ")
+    }
+    val hasPlayingInAlbum = remember(album.tracks, currentPlayingId) {
+        album.tracks.any { it.id == currentPlayingId }
+    }
+
+    var headerDragY by remember { mutableStateOf(0f) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { headerDragY = 0f },
+                        onDragEnd = {
+                            if (headerDragY > 85f) {
+                                haptics.tick()
+                                onBack()
+                            }
+                            headerDragY = 0f
+                        },
+                        onDragCancel = { headerDragY = 0f },
+                        onVerticalDrag = { _, dy -> headerDragY += dy }
+                    )
+                }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = {
+                    haptics.tick()
+                    onBack()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Volver a álbumes",
+                    tint = palette.textPrimary
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = album.name,
+                    color = palette.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = album.artist,
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (hasPlayingInAlbum) {
+                MiniEqualizerIndicator(
+                    isPlaying = isPlayingNow,
+                    accentColor = activeAccent,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 158.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "album_hero_header") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(204.dp)
+                                .lumaRgbGlowBorder(
+                                    enabled = effects.effectiveLighting,
+                                    cornerRadius = 26.dp,
+                                    borderWidth = 2.dp,
+                                    glowSpread = 12.dp,
+                                    animate = hasPlayingInAlbum && isPlayingNow,
+                                    alphaMultiplier = if (hasPlayingInAlbum) 0.95f else 0.58f
+                                )
+                        ) {
+                            ArtworkThumbnail(
+                                artUri = album.artUri,
+                                title = album.name,
+                                modifier = Modifier.fillMaxSize(),
+                                cornerRadius = 26.dp,
+                                targetSizeDp = 240.dp,
+                                enableCrossfade = true
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = album.name,
+                            color = palette.textPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = album.artist,
+                            color = activeAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = formatSummary,
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            LiquidGlassCard(
+                                cornerRadius = 18.dp,
+                                strong = true,
+                                tier = LumaGlassTier.CARD,
+                                borderColors = listOf(activeAccent, palette.accentSecondary),
+                                onClick = { onPlayAlbum(false) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = activeAccent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Reproducir",
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            LiquidGlassCard(
+                                cornerRadius = 18.dp,
+                                tier = LumaGlassTier.ROW,
+                                onClick = { onPlayAlbum(true) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = null,
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Aleatorio",
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            itemsIndexed(
+                items = album.tracks,
+                key = { _, track -> "alb_detail_track_${track.id}" }
+            ) { idx, track ->
+                TrackRow(
+                    index = idx,
+                    track = track,
+                    zoomLevel = 1,
+                    isCurrentTrack = track.id == currentPlayingId,
+                    isActivelyPlaying = track.id == currentPlayingId && isPlayingNow,
+                    activeAccent = activeAccent,
+                    isTempHighlighted = track.id == highlightedTrackId,
+                    isFavorite = favoriteIds.contains(track.id),
+                    onTrackClick = onTrackClick,
+                    onToggleFavoriteTrack = onToggleFavoriteTrack,
+                    onEnqueueNext = onEnqueueNext,
+                    onEnqueueEnd = onEnqueueEnd,
+                    onRequestAddToPlaylist = onRequestAddToPlaylist,
+                    onShowInfo = onShowInfo,
+                    onEditMetadata = onEditMetadata,
+                    onChangeCover = onChangeCover,
+                    onExcludeFolder = onExcludeFolder,
+                    onShareTrack = onShareTrack
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TrackRow(
     modifier: Modifier = Modifier,
     index: Int,
@@ -2414,7 +2743,8 @@ private fun TrackRow(
     onShowInfo: (AudioTrack) -> Unit,
     onEditMetadata: (AudioTrack) -> Unit,
     onChangeCover: (AudioTrack) -> Unit,
-    onExcludeFolder: (AudioTrack) -> Unit
+    onExcludeFolder: (AudioTrack) -> Unit,
+    onShareTrack: (AudioTrack) -> Unit
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -2464,14 +2794,24 @@ private fun TrackRow(
     )
 
     LiquidGlassCard(
-        modifier = modifier.then(
-            if (isCurrentTrack || isDragging) {
-                Modifier.border(
-                    BorderStroke(if (isDragging) 1.6.dp else 1.3.dp, activeBorderColor),
-                    RoundedCornerShape(16.dp)
-                )
-            } else Modifier
-        ),
+        modifier = modifier
+            .then(
+                if (isCurrentTrack && !isDragging) {
+                    Modifier.lumaRgbGlowBorder(
+                        enabled = true,
+                        cornerRadius = 16.dp,
+                        borderWidth = 1.6.dp,
+                        glowSpread = 5.dp,
+                        animate = isActivelyPlaying,
+                        alphaMultiplier = 0.72f
+                    )
+                } else if (isDragging) {
+                    Modifier.border(
+                        BorderStroke(1.6.dp, activeBorderColor),
+                        RoundedCornerShape(16.dp)
+                    )
+                } else Modifier
+            ),
         cornerRadius = 16.dp,
         strong = isCurrentTrack || isTempHighlighted || isWheelCentered || isDragging,
         tier = if (isWheelCentered || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
@@ -2596,6 +2936,14 @@ private fun TrackRow(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Compartir canción") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShareTrack(track)
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Información del archivo") },
                             onClick = {
                                 menuExpanded = false
@@ -2640,7 +2988,8 @@ private fun SongVerticalStackCard(
     onShowInfo: (AudioTrack) -> Unit,
     onEditMetadata: (AudioTrack) -> Unit,
     onChangeCover: (AudioTrack) -> Unit,
-    onExcludeFolder: (AudioTrack) -> Unit
+    onExcludeFolder: (AudioTrack) -> Unit,
+    onShareTrack: (AudioTrack) -> Unit
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -2663,7 +3012,23 @@ private fun SongVerticalStackCard(
         modifier = modifier
             .fillMaxWidth()
             .height(cardHeight)
-            .border(BorderStroke(if (isCurrentTrack || isDragging) 1.5.dp else 1.dp, borderColor), RoundedCornerShape(24.dp)),
+            .then(
+                if (isCurrentTrack && !isDragging) {
+                    Modifier.lumaRgbGlowBorder(
+                        enabled = true,
+                        cornerRadius = 24.dp,
+                        borderWidth = 1.8.dp,
+                        glowSpread = 6.dp,
+                        animate = isActivelyPlaying,
+                        alphaMultiplier = 0.78f
+                    )
+                } else {
+                    Modifier.border(
+                        BorderStroke(if (isDragging) 1.5.dp else 1.dp, borderColor),
+                        RoundedCornerShape(24.dp)
+                    )
+                }
+            ),
         cornerRadius = 24.dp,
         strong = isCurrentTrack || isTempHighlighted || isStackFocused || isDragging,
         tier = if (isStackFocused || isDragging) LumaGlassTier.CARD else LumaGlassTier.ROW,
@@ -2833,6 +3198,14 @@ private fun SongVerticalStackCard(
                                     onClick = {
                                         menuExpanded = false
                                         onChangeCover(track)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Compartir canción") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShareTrack(track)
                                     }
                                 )
                                 DropdownMenuItem(

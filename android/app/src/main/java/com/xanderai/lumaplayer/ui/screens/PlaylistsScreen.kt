@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +86,7 @@ import androidx.compose.ui.zIndex
 import com.xanderai.lumaplayer.data.model.AudioTrack
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.applyCustomOrder
+import com.xanderai.lumaplayer.data.repository.MediaShareHelper
 import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
 import com.xanderai.lumaplayer.ui.components.DragPositionBadge
@@ -486,6 +488,15 @@ fun PlaylistsScreen(
                                                 }
                                             }
                                             IconButton(
+                                                onClick = {
+                                                    haptics.tick()
+                                                    MediaShareHelper.shareAudioTrack(context, track)
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Share, contentDescription = "Compartir canción", tint = Color.White, modifier = Modifier.size(15.dp))
+                                            }
+                                            IconButton(
                                                 onClick = { onRemoveTrackFromPlaylist(selectedPlaylist.id, track.id) },
                                                 modifier = Modifier.size(30.dp)
                                             ) {
@@ -623,6 +634,15 @@ fun PlaylistsScreen(
                                         ) {
                                             Icon(Icons.Rounded.ArrowDownward, contentDescription = "Bajar", tint = palette.textMuted, modifier = Modifier.size(17.dp))
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            MediaShareHelper.shareAudioTrack(context, track)
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Share, contentDescription = "Compartir canción", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                                     }
                                     IconButton(
                                         onClick = { onRemoveTrackFromPlaylist(selectedPlaylist.id, track.id) },

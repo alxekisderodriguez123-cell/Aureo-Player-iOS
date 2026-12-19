@@ -91,6 +91,7 @@ import com.xanderai.lumaplayer.ui.components.MiniEqualizerIndicator
 import com.xanderai.lumaplayer.ui.components.MissingMediaCategoryBanner
 import com.xanderai.lumaplayer.ui.components.YouTubeLogoBadge
 import com.xanderai.lumaplayer.ui.components.formatDuration
+import com.xanderai.lumaplayer.ui.components.lumaRgbGlowBorder
 import com.xanderai.lumaplayer.ui.components.rememberLazyListDragReorderState
 import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.components.rememberVerticalWheelCenteredIndex
@@ -126,7 +127,8 @@ fun HomeScreen(
     onTogglePlayPause: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
-    onOpenPlaylist: (Long) -> Unit
+    onOpenPlaylist: (Long) -> Unit,
+    onOpenAlbum: (String) -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val effects = LocalLumaEffects.current
@@ -369,7 +371,13 @@ fun HomeScreen(
             LiquidGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
+                    .padding(horizontal = 18.dp)
+                    .lumaRgbGlowBorder(
+                        enabled = playbackState.currentMediaId != null && effects.effectiveLighting,
+                        active = playbackState.isPlaying,
+                        cornerRadius = 24.dp,
+                        strokeWidth = 2.dp
+                    ),
                 cornerRadius = 24.dp,
                 strong = true,
                 onClick = {
@@ -610,7 +618,7 @@ fun HomeScreen(
                         items = featuredAlbums,
                         key = { _, a -> "home_alb_${a.albumId}_${a.name}" },
                         baseCardWidth = 156.dp,
-                        onItemClick = { _, album -> onPlayTracks(album.tracks, 0) },
+                        onItemClick = { _, album -> onOpenAlbum("${album.albumId}_${album.name}") },
                         contentType = "featured_album"
                     ) { _, album, isCentered, cardWidth, onCardClick ->
                         val containsPlaying = album.tracks.any { it.id == playbackState.currentMediaId }

@@ -5,31 +5,102 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Outer spectral RGB aura ring inside adaptive safe zone -->
     <path
-        android:pathData="M41,33.5C41,31.2 43.5,29.8 45.5,31L73.2,47.5C75.2,48.7 75.2,51.6 73.2,52.8L45.5,69.3C43.5,70.5 41,69.1 41,66.8Z"
-        android:strokeWidth="2.5">
+        android:fillColor="#00000000"
+        android:pathData="M54,23 A31,31 0 1,1 53.9,23 Z"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="84"
+                android:endY="82"
+                android:startX="24"
+                android:startY="24"
+                android:type="linear">
+                <item android:color="#64E7FF" android:offset="0.0" />
+                <item android:color="#4F8CFF" android:offset="0.34" />
+                <item android:color="#A66BFF" android:offset="0.68" />
+                <item android:color="#FF6EC7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Frosted Liquid Glass inner disc -->
+    <path
+        android:pathData="M54,27.5 A26.5,26.5 0 1,1 53.9,27.5 Z"
+        android:strokeWidth="1.0">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="74"
-                android:endY="68"
-                android:startX="41"
-                android:startY="32"
+                android:endX="76"
+                android:endY="78"
+                android:startX="32"
+                android:startY="29"
                 android:type="linear">
-                <item android:color="#7EE8FA" android:offset="0.0" />
-                <item android:color="#4FA4FF" android:offset="0.5" />
-                <item android:color="#9C6BFF" android:offset="1.0" />
+                <item android:color="#42FFFFFF" android:offset="0.0" />
+                <item android:color="#1A9CD6FF" android:offset="0.45" />
+                <item android:color="#2E131D46" android:offset="1.0" />
             </gradient>
         </aapt:attr>
         <aapt:attr name="android:strokeColor">
             <gradient
-                android:endX="74"
-                android:endY="68"
-                android:startX="41"
-                android:startY="32"
+                android:endX="75"
+                android:endY="77"
+                android:startX="33"
+                android:startY="31"
                 android:type="linear">
-                <item android:color="#FFFFFF" android:offset="0.0" />
-                <item android:color="#99D6FF" android:offset="1.0" />
+                <item android:color="#B3FFFFFF" android:offset="0.0" />
+                <item android:color="#26FFFFFF" android:offset="0.55" />
+                <item android:color="#6693D5FF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+
+    <!-- Acoustic wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.5,43 C31.8,47.2 31.8,60.8 34.5,65"
+        android:strokeColor="#8CEBFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M73.5,43 C76.2,47.2 76.2,60.8 73.5,65"
+        android:strokeColor="#C68BFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+
+    <!-- Luminous Liquid Glass play prism -->
+    <path
+        android:pathData="M43.5,38.8 C43.5,36.7 45.8,35.4 47.6,36.5 L68.6,49.0 C70.4,50.1 70.4,52.7 68.6,53.8 L47.6,66.3 C45.8,67.4 43.5,66.1 43.5,64.0 Z"
+        android:strokeWidth="1.6">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="70"
+                android:endY="66"
+                android:startX="43"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#8DF1FF" android:offset="0.0" />
+                <item android:color="#4DA5FF" android:offset="0.52" />
+                <item android:color="#B26EFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="70"
+                android:endY="66"
+                android:startX="43"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#F2FFFFFF" android:offset="0.0" />
+                <item android:color="#80C8ECFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Upper glass facet highlight -->
+    <path
+        android:fillColor="#48FFFFFF"
+        android:pathData="M45.2,39.2 L65.5,51.2 L45.2,52.2 Z" />
 </vector>

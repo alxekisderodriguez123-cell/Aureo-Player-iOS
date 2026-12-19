@@ -73,12 +73,15 @@ import com.xanderai.lumaplayer.data.backup.DriveAuthOutcome
 import com.xanderai.lumaplayer.data.backup.GoogleSignInOutcome
 import com.xanderai.lumaplayer.data.backup.RemoteBackupSummary
 import com.xanderai.lumaplayer.data.model.AudioTrack
+import com.xanderai.lumaplayer.data.model.CustomBackgroundType
 import com.xanderai.lumaplayer.data.model.DynamicArtworkPalette
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.LyricLine
 import com.xanderai.lumaplayer.data.model.MediaKind
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
+import com.xanderai.lumaplayer.data.model.VideoResizeOption
 import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.data.repository.BackgroundMediaSaveResult
 import com.xanderai.lumaplayer.data.repository.DeleteMediaOutcome
 import com.xanderai.lumaplayer.data.repository.MediaDeleteHelper
 import com.xanderai.lumaplayer.data.repository.ScanSummary
@@ -144,10 +147,20 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private val EDGE_SWIPE_BACK_ROUTES = setOf(
+    "music_search",
+    "music_favorites",
+    "queue",
+    "equalizer"
+)
+
 @Composable
 fun LumaNavHost(
     app: LumaApplication,
     permissionState: MediaPermissionState,
+    isInPipMode: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    onPipEligibilityChanged: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
@@ -180,6 +193,7 @@ fun LumaNavHost(
     val fallbackDynamic = remember(palette) { defaultDynamicPaletteFor(palette) }
 
     var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
+    var pendingAlbumKey by remember { mutableStateOf<String?>(null) }
     var currentLyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
     var dynamicPalette by remember { mutableStateOf(fallbackDynamic) }
 
@@ -427,6 +441,7 @@ fun LumaNavHost(
 
     val selectMainTab: (BottomNavTab) -> Unit = remember(navController) {
         { tab ->
+            pendingAlbumKey = null
             if (tab == BottomNavTab.PLAYLISTS) selectedPlaylistId = null
             navController.navigate(tab.route) {
                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -437,8 +452,21 @@ fun LumaNavHost(
     }
     val latestRoute by rememberUpdatedState(currentRoute)
     val latestCanSwipeTabs by rememberUpdatedState(canSwipeTabs)
+    val latestSelectedPlaylistId by rememberUpdatedState(selectedPlaylistId)
     val latestSensitivity by rememberUpdatedState(effects.gestureSensitivity)
     val latestGestureHaptics by rememberUpdatedState(effects.effectiveGestureHaptics)
+
+    LaunchedEffect(currentRoute, playbackState.isPlaying, playbackState.currentMediaId, videos) {
+        if (currentRoute != BottomNavTab.MUSIC.route) {
+            pendingAlbumKey = null
+        }
+        val activeVideo = videos.find { it.id == playbackState.currentMediaId }
+        onPipEligibilityChanged(
+            currentRoute == "video_player" && playbackState.isPlaying,
+            activeVideo?.width ?: 16,
+            activeVideo?.height ?: 9
+        )
+    }
 
     val openYouTubeSearch: (String?) -> Unit = { query ->
         val clean = query?.trim().orEmpty()
@@ -452,6 +480,7 @@ fun LumaNavHost(
 
     LumaBackdrop(
         customBackgroundPath = settings.customBackgroundPath,
+        customBackgroundType = settings.customBackgroundType,
         backgroundBlur = settings.backgroundBlur,
         backgroundDim = settings.backgroundDim,
         backgroundBrightness = settings.backgroundBrightness,
@@ -476,10 +505,16 @@ fun LumaNavHost(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial
                                 )
-                                if (!latestCanSwipeTabs) return@awaitEachGesture
-
-                                val isEdgeSwipe = down.position.x <= edgeZonePx ||
+                                val isLeftEdge = down.position.x <= edgeZonePx
+                                val isEdgeSwipe = isLeftEdge ||
                                     down.position.x >= size.width - edgeZonePx
+                                val canEdgeBack = isLeftEdge && (
+                                    (latestRoute == BottomNavTab.PLAYLISTS.route && latestSelectedPlaylistId != null) ||
+                                        latestRoute in EDGE_SWIPE_BACK_ROUTES ||
+                                        latestRoute.startsWith("youtube?query=") ||
+                                        latestRoute == "youtube"
+                                    )
+                                if (!latestCanSwipeTabs && !canEdgeBack) return@awaitEachGesture
                                 val pass = if (isEdgeSwipe) PointerEventPass.Initial else PointerEventPass.Main
 
                                 var accumX = 0f
@@ -512,16 +547,28 @@ fun LumaNavHost(
                                     }
 
                                     if (axisLocked && abs(accumX) >= threshold) {
-                                        val curIdx = TAB_ORDER_MAP[latestRoute]
-                                        if (curIdx != null) {
-                                            val nextIdx = if (accumX < 0f) curIdx + 1 else curIdx - 1
-                                            if (nextIdx in MAIN_TAB_ORDER.indices) {
-                                                if (latestGestureHaptics) haptics.tick()
-                                                selectMainTab(MAIN_TAB_ORDER[nextIdx])
+                                        if (canEdgeBack && accumX > 0f) {
+                                            if (latestGestureHaptics) haptics.tick()
+                                            if (latestRoute == BottomNavTab.PLAYLISTS.route && latestSelectedPlaylistId != null) {
+                                                selectedPlaylistId = null
+                                            } else {
+                                                navController.popBackStack()
                                             }
+                                            tracked.consume()
+                                            break
                                         }
-                                        tracked.consume()
-                                        break
+                                        if (latestCanSwipeTabs) {
+                                            val curIdx = TAB_ORDER_MAP[latestRoute]
+                                            if (curIdx != null) {
+                                                val nextIdx = if (accumX < 0f) curIdx + 1 else curIdx - 1
+                                                if (nextIdx in MAIN_TAB_ORDER.indices) {
+                                                    if (latestGestureHaptics) haptics.tick()
+                                                    selectMainTab(MAIN_TAB_ORDER[nextIdx])
+                                                }
+                                            }
+                                            tracked.consume()
+                                            break
+                                        }
                                     }
                                 }
                             }
@@ -641,6 +688,14 @@ fun LumaNavHost(
                                 onOpenPlaylist = { playlistId ->
                                     selectedPlaylistId = playlistId
                                     navController.navigate(BottomNavTab.PLAYLISTS.route)
+                                },
+                                onOpenAlbum = { albumKey ->
+                                    pendingAlbumKey = albumKey
+                                    navController.navigate(BottomNavTab.MUSIC.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
                             )
                         }
@@ -667,6 +722,7 @@ fun LumaNavHost(
                             },
                             isScanning = isScanning,
                             permissionState = permissionState,
+                            initialSelectedAlbumKey = pendingAlbumKey,
                             onRequestPermission = onRequestPermission,
                             onOpenAppSettings = onOpenAppSettings,
                             onRefresh = { scope.launch { app.repository.refreshLibrary() } },
@@ -864,12 +920,22 @@ fun LumaNavHost(
                             onSetAccentPreset = { preset -> scope.launch { app.preferences.setAccentPreset(preset) } },
                             onPickCustomBackground = { uri ->
                                 scope.launch {
-                                    val path = app.artworkCacheManager.savePersistentBackgroundImage(uri)
-                                    app.preferences.setCustomBackgroundPath(path)
+                                    when (val res = app.artworkCacheManager.savePersistentBackgroundMedia(uri)) {
+                                        is BackgroundMediaSaveResult.Success -> {
+                                            app.preferences.setCustomBackground(res.filePath, res.type)
+                                        }
+                                        is BackgroundMediaSaveResult.Error -> {
+                                            noticeDialogTitle = "Fondo no compatible"
+                                            noticeDialogMessage = res.reason
+                                        }
+                                    }
                                 }
                             },
                             onRemoveCustomBackground = {
-                                scope.launch { app.preferences.setCustomBackgroundPath(null) }
+                                scope.launch {
+                                    app.artworkCacheManager.clearCustomBackgrounds()
+                                    app.preferences.setCustomBackground(null, CustomBackgroundType.NONE)
+                                }
                             },
                             onSetBackgroundBlur = { v -> scope.launch { app.preferences.setBackgroundBlur(v) } },
                             onSetBackgroundDim = { v -> scope.launch { app.preferences.setBackgroundDim(v) } },
@@ -1005,6 +1071,9 @@ fun LumaNavHost(
                             },
                             onSetYouTubeFallbackMode = { mode ->
                                 scope.launch { app.preferences.setYouTubeFallbackSearchMode(mode) }
+                            },
+                            onSetContinueVideoAudioInBackground = { enabled ->
+                                scope.launch { app.preferences.setContinueVideoAudioInBackground(enabled) }
                             }
                         )
                     }
@@ -1100,7 +1169,20 @@ fun LumaNavHost(
                             onTogglePlayPause = { app.playbackController.togglePlayPause() },
                             onSeekTo = { app.playbackController.seekTo(it) },
                             onSeekBy = { app.playbackController.seekBy(it) },
-                            onVolumeChange = { app.playbackController.setVolume(it) }
+                            onVolumeChange = { app.playbackController.setVolume(it) },
+                            resizeOption = settings.videoResizeOption,
+                            onCycleResizeOption = {
+                                val entries = VideoResizeOption.entries
+                                val next = entries[(entries.indexOf(settings.videoResizeOption) + 1) % entries.size]
+                                scope.launch { app.preferences.setVideoResizeOption(next) }
+                            },
+                            isInPipMode = isInPipMode,
+                            onEnterPip = onEnterPip,
+                            continueAudioInBackground = settings.continueVideoAudioInBackground,
+                            onPauseAndBack = {
+                                app.playbackController.pauseVideoOnExit()
+                                navController.popBackStack()
+                            }
                         )
                     }
 
@@ -1188,6 +1270,7 @@ fun LumaNavHost(
                             MiniPlayerBar(
                                 playbackState = playbackState,
                                 progressFlow = app.playbackController.progressState,
+                                dynamicPalette = dynamicPalette,
                                 onOpenPlayer = {
                                     if (playbackState.currentKind == MediaKind.VIDEO && !playbackState.videoMinimizedToAudio) {
                                         navController.navigate("video_player")
@@ -1199,7 +1282,8 @@ fun LumaNavHost(
                                     }
                                 },
                                 onTogglePlayPause = { app.playbackController.togglePlayPause() },
-                                onNext = { app.playbackController.seekNext() }
+                                onNext = { app.playbackController.seekNext() },
+                                onPrevious = { app.playbackController.seekPrevious() }
                             )
                             LiquidGlassBottomNav(
                                 currentRoute = currentRoute,

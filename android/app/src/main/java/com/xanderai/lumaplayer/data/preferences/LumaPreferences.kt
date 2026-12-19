@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.xanderai.lumaplayer.data.backup.BackupFrequency
 import com.xanderai.lumaplayer.data.backup.GoogleAccountProfile
 import com.xanderai.lumaplayer.data.model.AccentPreset
+import com.xanderai.lumaplayer.data.model.CustomBackgroundType
 import com.xanderai.lumaplayer.data.model.EqualizerState
 import com.xanderai.lumaplayer.data.model.GestureSensitivity
 import com.xanderai.lumaplayer.data.model.LibraryViewStyle
@@ -21,6 +22,7 @@ import com.xanderai.lumaplayer.data.model.MotionIntensity
 import com.xanderai.lumaplayer.data.model.QueueBehavior
 import com.xanderai.lumaplayer.data.model.RepeatMode
 import com.xanderai.lumaplayer.data.model.ThemeMode
+import com.xanderai.lumaplayer.data.model.VideoResizeOption
 import com.xanderai.lumaplayer.data.model.VisualizerMode
 import com.xanderai.lumaplayer.data.model.YouTubeFallbackSearchMode
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +37,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.SKY_BLUE,
     val customBackgroundPath: String? = null,
+    val customBackgroundType: CustomBackgroundType = CustomBackgroundType.NONE,
     val backgroundBlur: Float = 0.35f,       // 0f..1f -> up to 36.dp
     val backgroundDim: Float = 0.42f,        // 0f..0.85f
     val backgroundBrightness: Float = 1.0f,  // 0.4f..1.35f
@@ -73,6 +76,8 @@ data class AppSettings(
     val lyricsKaraokeEnabled: Boolean = true,
     val lyricsFontScale: Float = 1.0f,
     val videoEffectsEnabled: Boolean = true,
+    val continueVideoAudioInBackground: Boolean = false,
+    val videoResizeOption: VideoResizeOption = VideoResizeOption.FIT,
     val gestureHapticsEnabled: Boolean = true,
     val backgroundPlayback: Boolean = true,
     val notificationsEnabled: Boolean = true,
@@ -110,6 +115,7 @@ class LumaPreferences(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_PRESET = stringPreferencesKey("accent_preset")
         val CUSTOM_BG_PATH = stringPreferencesKey("custom_bg_path")
+        val CUSTOM_BG_TYPE = stringPreferencesKey("custom_bg_type")
         val BG_BLUR = floatPreferencesKey("bg_blur")
         val BG_DIM = floatPreferencesKey("bg_dim")
         val BG_BRIGHTNESS = floatPreferencesKey("bg_brightness")
@@ -149,6 +155,8 @@ class LumaPreferences(private val context: Context) {
         val LYRICS_KARAOKE = booleanPreferencesKey("lyrics_karaoke")
         val LYRICS_FONT_SCALE = floatPreferencesKey("lyrics_font_scale")
         val VIDEO_EFFECTS_ENABLED = booleanPreferencesKey("video_effects_enabled")
+        val CONTINUE_VIDEO_AUDIO_IN_BG = booleanPreferencesKey("continue_video_audio_in_bg")
+        val VIDEO_RESIZE_OPTION = stringPreferencesKey("video_resize_option")
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
 
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
@@ -192,6 +200,17 @@ class LumaPreferences(private val context: Context) {
             accentPreset = AccentPreset.entries.find { it.id == prefs[Keys.ACCENT_PRESET] }
                 ?: AccentPreset.SKY_BLUE,
             customBackgroundPath = prefs[Keys.CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
+            customBackgroundType = run {
+                val bgPath = prefs[Keys.CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() }
+                if (bgPath == null) {
+                    CustomBackgroundType.NONE
+                } else {
+                    val rawType = prefs[Keys.CUSTOM_BG_TYPE]
+                    runCatching { rawType?.let { CustomBackgroundType.valueOf(it) } }.getOrNull()
+                        ?.takeIf { it != CustomBackgroundType.NONE }
+                        ?: inferBackgroundTypeFromPath(bgPath)
+                }
+            },
             backgroundBlur = prefs[Keys.BG_BLUR] ?: 0.35f,
             backgroundDim = prefs[Keys.BG_DIM] ?: 0.42f,
             backgroundBrightness = prefs[Keys.BG_BRIGHTNESS] ?: 1.0f,
@@ -252,6 +271,10 @@ class LumaPreferences(private val context: Context) {
             lyricsKaraokeEnabled = prefs[Keys.LYRICS_KARAOKE] ?: true,
             lyricsFontScale = (prefs[Keys.LYRICS_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.35f),
             videoEffectsEnabled = prefs[Keys.VIDEO_EFFECTS_ENABLED] ?: true,
+            continueVideoAudioInBackground = prefs[Keys.CONTINUE_VIDEO_AUDIO_IN_BG] ?: false,
+            videoResizeOption = runCatching {
+                VideoResizeOption.valueOf(prefs[Keys.VIDEO_RESIZE_OPTION] ?: VideoResizeOption.FIT.name)
+            }.getOrDefault(VideoResizeOption.FIT),
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
             backgroundPlayback = prefs[Keys.BACKGROUND_PLAYBACK] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
@@ -319,9 +342,19 @@ class LumaPreferences(private val context: Context) {
     }
 
     suspend fun setCustomBackgroundPath(path: String?) {
+        val inferred = if (path.isNullOrBlank()) CustomBackgroundType.NONE else inferBackgroundTypeFromPath(path)
+        setCustomBackground(path, inferred)
+    }
+
+    suspend fun setCustomBackground(path: String?, type: CustomBackgroundType) {
         context.dataStore.edit {
-            if (path.isNullOrBlank()) it.remove(Keys.CUSTOM_BG_PATH)
-            else it[Keys.CUSTOM_BG_PATH] = path
+            if (path.isNullOrBlank() || type == CustomBackgroundType.NONE) {
+                it.remove(Keys.CUSTOM_BG_PATH)
+                it.remove(Keys.CUSTOM_BG_TYPE)
+            } else {
+                it[Keys.CUSTOM_BG_PATH] = path
+                it[Keys.CUSTOM_BG_TYPE] = type.name
+            }
         }
     }
 
@@ -490,6 +523,14 @@ class LumaPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.VIDEO_EFFECTS_ENABLED] = enabled }
     }
 
+    suspend fun setContinueVideoAudioInBackground(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CONTINUE_VIDEO_AUDIO_IN_BG] = enabled }
+    }
+
+    suspend fun setVideoResizeOption(option: VideoResizeOption) {
+        context.dataStore.edit { it[Keys.VIDEO_RESIZE_OPTION] = option.name }
+    }
+
     suspend fun setGestureHapticsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.GESTURE_HAPTICS_ENABLED] = enabled }
     }
@@ -499,6 +540,7 @@ class LumaPreferences(private val context: Context) {
             it[Keys.THEME_MODE] = ThemeMode.DARK.name
             it[Keys.ACCENT_PRESET] = AccentPreset.SKY_BLUE.id
             it.remove(Keys.CUSTOM_BG_PATH)
+            it.remove(Keys.CUSTOM_BG_TYPE)
             it[Keys.BG_BLUR] = 0.35f
             it[Keys.BG_DIM] = 0.42f
             it[Keys.BG_BRIGHTNESS] = 1.0f
@@ -681,6 +723,8 @@ class LumaPreferences(private val context: Context) {
             put("lyricsKaraokeEnabled", s.lyricsKaraokeEnabled)
             put("lyricsFontScale", s.lyricsFontScale.toDouble())
             put("videoEffectsEnabled", s.videoEffectsEnabled)
+            put("continueVideoAudioInBackground", s.continueVideoAudioInBackground)
+            put("videoResizeOption", s.videoResizeOption.name)
             put("gestureHapticsEnabled", s.gestureHapticsEnabled)
             put("backgroundPlayback", s.backgroundPlayback)
             put("notificationsEnabled", s.notificationsEnabled)
@@ -691,6 +735,7 @@ class LumaPreferences(private val context: Context) {
             put("queueBehavior", s.queueBehavior.name)
             put("autoScanOnStart", s.autoScanOnStart)
             put("youtubeFallbackSearchMode", s.youtubeFallbackSearchMode.name)
+            put("customBackgroundType", s.customBackgroundType.name)
         }
     }
 
@@ -764,6 +809,12 @@ class LumaPreferences(private val context: Context) {
                 if (settingsObj.has("lyricsKaraokeEnabled")) prefs[Keys.LYRICS_KARAOKE] = settingsObj.optBoolean("lyricsKaraokeEnabled", true)
                 if (settingsObj.has("lyricsFontScale")) prefs[Keys.LYRICS_FONT_SCALE] = settingsObj.optDouble("lyricsFontScale", 1.0).toFloat().coerceIn(0.85f, 1.35f)
                 if (settingsObj.has("videoEffectsEnabled")) prefs[Keys.VIDEO_EFFECTS_ENABLED] = settingsObj.optBoolean("videoEffectsEnabled", true)
+                if (settingsObj.has("continueVideoAudioInBackground")) {
+                    prefs[Keys.CONTINUE_VIDEO_AUDIO_IN_BG] = settingsObj.optBoolean("continueVideoAudioInBackground", false)
+                }
+                runCatching { VideoResizeOption.valueOf(settingsObj.optString("videoResizeOption")) }.getOrNull()?.let {
+                    prefs[Keys.VIDEO_RESIZE_OPTION] = it.name
+                }
                 if (settingsObj.has("gestureHapticsEnabled")) prefs[Keys.GESTURE_HAPTICS_ENABLED] = settingsObj.optBoolean("gestureHapticsEnabled", true)
                 if (settingsObj.has("backgroundPlayback")) prefs[Keys.BACKGROUND_PLAYBACK] = settingsObj.optBoolean("backgroundPlayback", true)
                 if (settingsObj.has("notificationsEnabled")) prefs[Keys.NOTIFICATIONS_ENABLED] = settingsObj.optBoolean("notificationsEnabled", true)
@@ -784,6 +835,11 @@ class LumaPreferences(private val context: Context) {
 
             if (!restoredBackgroundPath.isNullOrBlank()) {
                 prefs[Keys.CUSTOM_BG_PATH] = restoredBackgroundPath
+                val restoredType = runCatching {
+                    CustomBackgroundType.valueOf(settingsObj.optString("customBackgroundType"))
+                }.getOrNull()?.takeIf { it != CustomBackgroundType.NONE }
+                    ?: inferBackgroundTypeFromPath(restoredBackgroundPath)
+                prefs[Keys.CUSTOM_BG_TYPE] = restoredType.name
             }
 
             if (eqObj.length() > 0) {
@@ -793,6 +849,16 @@ class LumaPreferences(private val context: Context) {
                 if (eqObj.has("bassBoostStrength")) prefs[Keys.EQ_BASS_BOOST] = eqObj.optInt("bassBoostStrength", 350)
                 if (eqObj.has("virtualizerStrength")) prefs[Keys.EQ_VIRTUALIZER] = eqObj.optInt("virtualizerStrength", 300)
             }
+        }
+    }
+
+    private fun inferBackgroundTypeFromPath(path: String): CustomBackgroundType {
+        val lower = path.lowercase()
+        return when {
+            lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov") || lower.endsWith(".3gp") ->
+                CustomBackgroundType.VIDEO
+            lower.endsWith(".gif") -> CustomBackgroundType.GIF
+            else -> CustomBackgroundType.IMAGE
         }
     }
 }
