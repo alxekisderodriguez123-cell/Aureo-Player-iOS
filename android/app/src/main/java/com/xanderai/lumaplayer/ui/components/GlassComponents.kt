@@ -474,16 +474,28 @@ fun LumaBackdrop(
                                 .then(bgBlurModifier)
                         )
                     }
-                    CustomBackgroundType.GIF if Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
-                        AnimatedGifBackground(
-                            gifFile = bgFile,
-                            shouldAnimate = effects.effectiveAnimations && !effects.batterySaverMode,
-                            brightness = backgroundBrightness,
-                            lifecycleOwner = lifecycleOwner,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(bgBlurModifier)
-                        )
+                    CustomBackgroundType.GIF -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            AnimatedGifBackground(
+                                gifFile = bgFile,
+                                shouldAnimate = effects.effectiveAnimations && !effects.batterySaverMode,
+                                brightness = backgroundBrightness,
+                                lifecycleOwner = lifecycleOwner,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(bgBlurModifier)
+                            )
+                        } else if (bgImageRequest != null) {
+                            AsyncImage(
+                                model = bgImageRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = brightnessFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(bgBlurModifier)
+                            )
+                        }
                     }
                     else -> {
                         if (bgImageRequest != null) {

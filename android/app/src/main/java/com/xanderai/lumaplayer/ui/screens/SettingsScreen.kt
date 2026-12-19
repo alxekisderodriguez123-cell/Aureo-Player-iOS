@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -154,6 +155,7 @@ private data class SettingsSearchEntry(
     val directAction: (() -> Unit)? = null
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -392,9 +394,8 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .lumaRgbGlowBorder(
                         enabled = true,
-                        active = true,
                         cornerRadius = 20.dp,
-                        strokeWidth = 2.dp
+                        borderWidth = 2.dp
                     )
             ) {
                 Column(
@@ -466,9 +467,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_appearance"))
                 .lumaRgbGlowBorder(
                     enabled = highlightAppearance,
-                    active = highlightAppearance,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(
@@ -517,9 +517,8 @@ fun SettingsScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .lumaRgbGlowBorder(
                             enabled = highlightBg,
-                            active = highlightBg,
                             cornerRadius = 16.dp,
-                            strokeWidth = 2.dp
+                            borderWidth = 2.dp
                         )
                         .padding(if (highlightBg) 6.dp else 0.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -728,9 +727,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_motion"))
                 .lumaRgbGlowBorder(
                     enabled = highlightMotion,
-                    active = highlightMotion,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(
@@ -1068,9 +1066,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_playback"))
                 .lumaRgbGlowBorder(
                     enabled = highlightPlayback,
-                    active = highlightPlayback,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1137,9 +1134,8 @@ fun SettingsScreen(
                         .bringIntoViewRequester(requesterFor("row_continue_video_audio"))
                         .lumaRgbGlowBorder(
                             enabled = highlightVideoAudio,
-                            active = highlightVideoAudio,
                             cornerRadius = 14.dp,
-                            strokeWidth = 2.dp
+                            borderWidth = 2.dp
                         )
                 ) {
                     SettingsToggleRow(
@@ -1178,9 +1174,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_library"))
                 .lumaRgbGlowBorder(
                     enabled = highlightLibrary,
-                    active = highlightLibrary,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1252,9 +1247,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_backup"))
                 .lumaRgbGlowBorder(
                     enabled = highlightBackup,
-                    active = highlightBackup,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(
@@ -1732,9 +1726,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_youtube"))
                 .lumaRgbGlowBorder(
                     enabled = highlightYoutube,
-                    active = highlightYoutube,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(
@@ -1796,9 +1789,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_audio"))
                 .lumaRgbGlowBorder(
                     enabled = highlightAudio,
-                    active = highlightAudio,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1837,9 +1829,8 @@ fun SettingsScreen(
                 .bringIntoViewRequester(requesterFor("sec_general"))
                 .lumaRgbGlowBorder(
                     enabled = highlightGeneral,
-                    active = highlightGeneral,
                     cornerRadius = 22.dp,
-                    strokeWidth = 2.4.dp
+                    borderWidth = 2.4.dp
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {

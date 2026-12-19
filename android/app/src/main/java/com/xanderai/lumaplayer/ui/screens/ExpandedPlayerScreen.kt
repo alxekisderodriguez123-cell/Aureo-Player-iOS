@@ -448,7 +448,7 @@ fun ExpandedPlayerScreen(
                                             context = context,
                                             contentUri = playbackState.currentContentUri,
                                             title = playbackState.currentTitle,
-                                            artist = playbackState.currentSubtitle
+                                            subtitle = playbackState.currentSubtitle
                                         )
                                     }
                                 )
@@ -1045,7 +1045,7 @@ fun ExpandedPlayerScreen(
                                 context = context,
                                 contentUri = playbackState.currentContentUri,
                                 title = playbackState.currentTitle,
-                                artist = playbackState.currentSubtitle
+                                subtitle = playbackState.currentSubtitle
                             )
                         }
                     )
