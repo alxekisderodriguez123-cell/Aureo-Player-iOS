@@ -1241,7 +1241,7 @@ class LumaBackupManager(
         val cleanName = sanitizeFileName(entry.fileName, "track_${entry.stableHash.take(8)}.mp3")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val relDir = "${Environment.DIRECTORY_MUSIC}/Luma Player"
+            val relDir = "${Environment.DIRECTORY_MUSIC}/Aureo Player"
             val finalName = resolveUniqueDisplayNameQ(cleanName, relDir)
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, finalName)
@@ -1280,7 +1280,7 @@ class LumaBackupManager(
         } else {
             val musicDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                "Luma Player"
+                "Aureo Player"
             ).apply { mkdirs() }
             val destFile = resolveUniqueLegacyFile(musicDir, cleanName)
             val downloadedHash = runCatching {

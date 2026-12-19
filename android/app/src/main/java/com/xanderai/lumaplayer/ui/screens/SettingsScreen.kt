@@ -233,7 +233,9 @@ fun SettingsScreen(
     onSetAutoBackupWifiOnly: (Boolean) -> Unit = {},
     onSetAutoBackupFrequency: (BackupFrequency) -> Unit = {},
     onSetYouTubeFallbackMode: (YouTubeFallbackSearchMode) -> Unit = {},
-    onSetContinueVideoAudioInBackground: (Boolean) -> Unit = {}
+    onSetContinueVideoAudioInBackground: (Boolean) -> Unit = {},
+    notificationsPermissionGranted: Boolean = true,
+    onRequestNotificationPermission: () -> Unit = {}
 ) {
     val palette = LocalLumaPalette.current
     val haptics = rememberLumaHaptics()
@@ -300,7 +302,7 @@ fun SettingsScreen(
             add(SettingsSearchEntry("youtube_fallback", "YouTube", "Búsqueda alternativa en YouTube", "Confirmar o buscar automáticamente cuando no hay resultados locales", "youtube online busqueda alternativa", "sec_youtube"))
             add(SettingsSearchEntry("equalizer", "Audio", "Ecualizador y efectos 3D", "Ecualizador de 10 bandas, graves y virtualizador", "ecualizador bandas graves bass boost 3d audio", "sec_audio") { onOpenEqualizer() })
             add(SettingsSearchEntry("visualizer", "Audio", "Visualizador de audio", "Activar y elegir estilo del visualizador", "visualizador espectro barras ondas audio", "sec_audio") { showVisualizerDialog = true })
-            add(SettingsSearchEntry("general", "General y Acerca de", "Notificaciones, idioma y versión", "Controles multimedia y acerca de Luma Player", "notificaciones idioma español acerca de version", "sec_general"))
+            add(SettingsSearchEntry("general", "General y Acerca de", "Notificaciones, idioma y versión", "Avisos de nuevas canciones o vídeos y acerca de Aureo Player", "notificaciones nuevas canciones videos permisos idioma español acerca de version", "sec_general"))
         }
     }
 
@@ -1395,9 +1397,9 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = if (backupState.driveAuthorized) {
-                                    "Acceso limitado a la carpeta «Luma Player Backups»"
+                                    "Acceso limitado a la carpeta «Aureo Player Backups»"
                                 } else {
-                                    "Autoriza acceso solo a la carpeta de copias de Luma Player"
+                                    "Autoriza acceso solo a la carpeta de copias de Aureo Player"
                                 },
                                 color = palette.textMuted,
                                 fontSize = 11.sp
@@ -1836,10 +1838,54 @@ fun SettingsScreen(
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsToggleRow(
                     icon = Icons.Rounded.Notifications,
-                    title = "Notificaciones multimedia",
+                    title = "Notificaciones de Aureo Player",
+                    subtitle = "Controles multimedia y avisos cuando se añaden nuevas canciones o vídeos",
                     checked = settings.notificationsEnabled,
                     onCheckedChange = onSetNotifications
                 )
+                if (!notificationsPermissionGranted) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accentPrimary.copy(alpha = 0.14f))
+                            .border(1.dp, palette.accentSecondary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptics.impact()
+                                onRequestNotificationPermission()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = palette.accentSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Permiso de notificaciones de Android pendiente",
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Toca aquí para permitir que Aureo Player envíe notificaciones",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.accentSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 SettingsNavRow(
                     icon = Icons.Rounded.Language,
                     title = "Idioma de la interfaz",
@@ -1848,7 +1894,7 @@ fun SettingsScreen(
                 )
                 SettingsNavRow(
                     icon = Icons.Rounded.Info,
-                    title = "Acerca de Luma Player",
+                    title = "Acerca de Aureo Player",
                     valueText = "v1.0.0",
                     onClick = { showAboutDialog = true }
                 )
@@ -1861,7 +1907,7 @@ fun SettingsScreen(
                 .padding(top = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Luma Player v1.0.0", color = palette.textMuted, fontSize = 12.sp)
+            Text("Aureo Player v1.0.0", color = palette.textMuted, fontSize = 12.sp)
             Text("Hecho con ❤️ por XanderAI", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
@@ -2006,7 +2052,7 @@ fun SettingsScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("Luma Player") },
+            title = { Text("Aureo Player") },
             text = {
                 Text(
                     "Reproductor multimedia personal local-first diseñado con estética Liquid Glass.\n\n" +
@@ -2027,11 +2073,11 @@ fun SettingsScreen(
             text = {
                 when {
                     backupState.isLoadingBackups -> {
-                        Text("Buscando copias disponibles en «Luma Player Backups»…", fontSize = 13.sp)
+                        Text("Buscando copias disponibles en «Aureo Player Backups»…", fontSize = 13.sp)
                     }
                     backupState.availableBackups.isEmpty() -> {
                         Text(
-                            "No se encontraron copias de seguridad en la carpeta «Luma Player Backups» de tu Google Drive.",
+                            "No se encontraron copias de seguridad en la carpeta «Aureo Player Backups» de tu Google Drive.",
                             fontSize = 13.sp
                         )
                     }

@@ -191,6 +191,7 @@ class LumaPreferences(private val context: Context) {
         val AUTO_BACKUP_WIFI_ONLY = booleanPreferencesKey("auto_backup_wifi_only")
         val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
         val YOUTUBE_FALLBACK_SEARCH_MODE = stringPreferencesKey("youtube_fallback_search_mode")
+        val NOTIFICATION_PERMISSION_REQUESTED = booleanPreferencesKey("notification_permission_requested")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -679,6 +680,14 @@ class LumaPreferences(private val context: Context) {
 
     suspend fun setYouTubeFallbackSearchMode(mode: YouTubeFallbackSearchMode) {
         context.dataStore.edit { it[Keys.YOUTUBE_FALLBACK_SEARCH_MODE] = mode.name }
+    }
+
+    suspend fun wasNotificationPermissionRequested(): Boolean {
+        return context.dataStore.data.first()[Keys.NOTIFICATION_PERMISSION_REQUESTED] ?: false
+    }
+
+    suspend fun setNotificationPermissionRequested(requested: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFICATION_PERMISSION_REQUESTED] = requested }
     }
 
     suspend fun exportSettingsJson(): JSONObject {

@@ -814,7 +814,7 @@ fun ExpandedPlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = subtitle.ifBlank { "Luma Player" },
+                        text = subtitle.ifBlank { "Aureo Player" },
                         color = if (effects.effectiveDynamicColors && activeDynamic.hasArtwork) dynSecondary else palette.textSecondary,
                         fontSize = 14.sp,
                         maxLines = 1,

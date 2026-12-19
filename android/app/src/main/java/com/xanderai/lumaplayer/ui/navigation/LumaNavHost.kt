@@ -84,6 +84,7 @@ import com.xanderai.lumaplayer.data.preferences.AppSettings
 import com.xanderai.lumaplayer.data.repository.BackgroundMediaSaveResult
 import com.xanderai.lumaplayer.data.repository.DeleteMediaOutcome
 import com.xanderai.lumaplayer.data.repository.MediaDeleteHelper
+import com.xanderai.lumaplayer.data.repository.MediaLibraryNotifier
 import com.xanderai.lumaplayer.data.repository.ScanSummary
 import com.xanderai.lumaplayer.ui.components.BottomNavTab
 import com.xanderai.lumaplayer.ui.components.LiquidGlassBottomNav
@@ -162,7 +163,11 @@ fun LumaNavHost(
     onEnterPip: () -> Unit = {},
     onPipEligibilityChanged: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     onRequestPermission: () -> Unit,
-    onOpenAppSettings: () -> Unit
+    onOpenAppSettings: () -> Unit,
+    notificationsPermissionGranted: Boolean = true,
+    onRequestNotificationPermission: () -> Unit = {},
+    pendingNotificationTab: String? = null,
+    onConsumeNotificationTab: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -466,6 +471,16 @@ fun LumaNavHost(
             activeVideo?.width ?: 16,
             activeVideo?.height ?: 9
         )
+    }
+
+    LaunchedEffect(currentRoute, pendingNotificationTab) {
+        val target = pendingNotificationTab ?: return@LaunchedEffect
+        if (currentRoute == "splash") return@LaunchedEffect
+        when (target) {
+            MediaLibraryNotifier.TAB_MUSIC -> selectMainTab(BottomNavTab.MUSIC)
+            MediaLibraryNotifier.TAB_VIDEOS -> selectMainTab(BottomNavTab.VIDEOS)
+        }
+        onConsumeNotificationTab()
     }
 
     val openYouTubeSearch: (String?) -> Unit = { query ->
@@ -983,7 +998,14 @@ fun LumaNavHost(
                             onScanNow = { scope.launch { app.repository.refreshLibrary() } },
                             onClearArtworkCache = { scope.launch { app.repository.clearArtworkCache() } },
                             onRemoveExcludedPath = { path -> scope.launch { app.repository.removeExcludedPath(path) } },
-                            onSetNotifications = { v -> scope.launch { app.preferences.setNotificationsEnabled(v) } },
+                            notificationsPermissionGranted = notificationsPermissionGranted,
+                            onRequestNotificationPermission = onRequestNotificationPermission,
+                            onSetNotifications = { v ->
+                                scope.launch { app.preferences.setNotificationsEnabled(v) }
+                                if (v && !notificationsPermissionGranted) {
+                                    onRequestNotificationPermission()
+                                }
+                            },
                             onSetVisualizerMode = { m -> scope.launch { app.preferences.setVisualizerMode(m) } },
                             onSetSleepTimer = { mins -> app.playbackController.startSleepTimer(mins) },
                             onOpenEqualizer = { navController.navigate("equalizer") },
@@ -1306,7 +1328,7 @@ fun LumaNavHost(
             title = { Text("Gestión multimedia directa (opcional)") },
             text = {
                 Text(
-                    "En Android 12 o superior puedes conceder a Luma Player permiso de gestión multimedia para eliminar canciones confirmadas sin una ventana extra del sistema cada vez.\n\n" +
+                    "En Android 12 o superior puedes conceder a Aureo Player permiso de gestión multimedia para eliminar canciones confirmadas sin una ventana extra del sistema cada vez.\n\n" +
                         "Si prefieres no activarlo, puedes continuar usando la confirmación estándar de Android."
                 )
             },

@@ -53,9 +53,9 @@ fun MediaPermissionExplanatoryView(
     val haptics = rememberLumaHaptics()
 
     val androidRuleText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        "En Android 13 o superior, Luma Player solo solicita acceso de lectura a Música y audio y a Fotos y vídeos, sin acceso general al almacenamiento."
+        "En Android 13 o superior, Aureo Player solo solicita acceso de lectura a Música y audio y a Fotos y vídeos, sin acceso general al almacenamiento."
     } else {
-        "En esta versión de Android, Luma Player solo solicita lectura del almacenamiento multimedia para detectar automáticamente tu música y vídeos."
+        "En esta versión de Android, Aureo Player solo solicita lectura del almacenamiento multimedia para detectar automáticamente tu música y vídeos."
     }
 
     Box(
@@ -156,7 +156,7 @@ fun MediaPermissionExplanatoryView(
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = "El diálogo de permisos fue desactivado anteriormente. Abre los ajustes de Luma Player, entra en Permisos y activa Música y audio / Vídeos; el escaneo comenzará automáticamente al volver.",
+                            text = "El diálogo de permisos fue desactivado anteriormente. Abre los ajustes de Aureo Player, entra en Permisos y activa Música y audio / Vídeos; el escaneo comenzará automáticamente al volver.",
                             color = palette.textPrimary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,

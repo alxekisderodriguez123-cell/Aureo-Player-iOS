@@ -1,4 +1,4 @@
-# Luma Player
+# Aureo Player
 
 **Tu música. Tus vídeos. Tu mundo.** — Reproductor multimedia nativo para Android con estética **Liquid Glass** perteneciente al ecosistema **XanderAI**, 100% local-first con soporte para YouTube integrado, en español (con soporte i18n preparado) y sin publicidad ni suscripciones.
 

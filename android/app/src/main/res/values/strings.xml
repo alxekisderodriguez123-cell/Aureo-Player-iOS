@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Luma Player</string>
+    <string name="app_name">Aureo Player</string>
     <string name="app_tagline">Tu música. Tus vídeos. Tu mundo.</string>
     <string name="made_by_xanderai">Hecho con ❤️ por XanderAI</string>
-    <string name="widget_name">Luma Player Mini</string>
+    <string name="widget_name">Aureo Player Mini</string>
     <string name="notification_channel_name">Reproducción multimedia</string>
     <string name="notification_channel_desc">Controles de música y vídeo en segundo plano y pantalla de bloqueo</string>
+    <string name="notification_new_media_channel_name">Nueva música y vídeos</string>
+    <string name="notification_new_media_channel_desc">Avisos de Aureo Player cuando se añaden nuevas canciones o vídeos al dispositivo</string>
     <string name="no_track_playing">Sin reproducción activa</string>
-    <string name="tap_to_open">Toca para abrir Luma Player</string>
+    <string name="tap_to_open">Toca para abrir Aureo Player</string>
 
     <!-- Navegación -->
     <string name="nav_home">Inicio</string>
@@ -19,7 +21,7 @@
 
     <!-- Permisos y Estados -->
     <string name="permission_title">Acceso a tu biblioteca local</string>
-    <string name="permission_desc">Luma Player necesita permiso para leer los archivos de música y vídeo almacenados en tu dispositivo. Todo funciona sin conexión.</string>
+    <string name="permission_desc">Aureo Player necesita permiso para leer los archivos de música y vídeo almacenados en tu dispositivo. Todo funciona sin conexión.</string>
     <string name="permission_grant">Conceder permiso</string>
     <string name="empty_music">No se encontraron archivos de música en el dispositivo.</string>
     <string name="empty_videos">No se encontraron vídeos locales en el dispositivo.</string>

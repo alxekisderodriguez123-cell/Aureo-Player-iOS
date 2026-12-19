@@ -1220,7 +1220,7 @@ fun MiniPlayerBar(
                                     text = if (playbackState.videoMinimizedToAudio) {
                                         "${playbackState.currentSubtitle} · Audio en segundo plano"
                                     } else {
-                                        playbackState.currentSubtitle.ifBlank { "Luma Player" }
+                                        playbackState.currentSubtitle.ifBlank { "Aureo Player" }
                                     },
                                     color = palette.textSecondary,
                                     fontSize = 12.sp,

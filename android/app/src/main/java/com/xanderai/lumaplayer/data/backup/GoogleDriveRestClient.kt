@@ -39,7 +39,7 @@ data class DriveFileMetadata(
 class GoogleDriveRestClient {
 
     companion object {
-        const val ROOT_BACKUP_FOLDER_NAME = "Luma Player Backups"
+        const val ROOT_BACKUP_FOLDER_NAME = "Aureo Player Backups"
         const val AUDIO_SUBFOLDER_NAME = "Audio Files"
         const val ASSETS_SUBFOLDER_NAME = "Artwork & Assets"
         const val SNAPSHOTS_SUBFOLDER_NAME = "Snapshots"

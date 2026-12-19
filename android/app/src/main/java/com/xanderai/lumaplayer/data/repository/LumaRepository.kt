@@ -1,10 +1,14 @@
 package com.xanderai.lumaplayer.data.repository
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import com.xanderai.lumaplayer.data.local.ExcludedPathEntity
 import com.xanderai.lumaplayer.data.local.FavoriteEntity
 import com.xanderai.lumaplayer.data.local.LumaDatabase
@@ -22,6 +26,7 @@ import com.xanderai.lumaplayer.data.model.MediaKind
 import com.xanderai.lumaplayer.data.model.Playlist
 import com.xanderai.lumaplayer.data.model.QueueMediaItem
 import com.xanderai.lumaplayer.data.model.VideoItem
+import com.xanderai.lumaplayer.data.preferences.LumaPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -51,10 +57,12 @@ class LumaRepository(
     private val context: Context,
     private val scanner: MediaStoreScanner,
     private val database: LumaDatabase,
-    val artworkCacheManager: ArtworkCacheManager
+    val artworkCacheManager: ArtworkCacheManager,
+    private val preferences: LumaPreferences
 ) {
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
+    private val mediaNotifier = MediaLibraryNotifier(context)
     private var artworkHydrationJob: Job? = null
 
     private val _audioTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
@@ -150,6 +158,10 @@ class LumaRepository(
             .map { (sig, list) -> DuplicateGroup(signature = sig, tracks = list) }
     }
 
+    fun ensureNotificationChannels() {
+        mediaNotifier.ensureChannel()
+    }
+
     fun observeMediaStoreChanges(): Flow<Unit> = scanner.observeMediaChanges()
 
     suspend fun refreshLibrary() = refreshMutex.withLock {
@@ -177,9 +189,38 @@ class LumaRepository(
                 removedCount = removed
             )
 
+            val (audioGranted, videoGranted) = readMediaPermissionsGranted()
+            val notificationsEnabled = runCatching {
+                preferences.settingsFlow.first().notificationsEnabled
+            }.getOrDefault(true)
+            mediaNotifier.processScanAndNotifyIfEnabled(
+                audioGranted = audioGranted,
+                videoGranted = videoGranted,
+                audioTracks = scannedAudio,
+                videos = scannedVideos,
+                notificationsEnabled = notificationsEnabled
+            )
+
             hydrateEmbeddedArtworkAsync(scannedAudio, overrides)
         } finally {
             _isScanning.value = false
+        }
+    }
+
+    private fun readMediaPermissionsGranted(): Pair<Boolean, Boolean> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val audio = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val video = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.READ_MEDIA_VIDEO
+            ) == PackageManager.PERMISSION_GRANTED
+            audio to video
+        } else {
+            val storage = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            storage to storage
         }
     }
 
@@ -377,7 +418,7 @@ class LumaRepository(
     fun exportPlaylistToJson(playlist: Playlist): String {
         val root = JSONObject()
         root.put("name", playlist.name)
-        root.put("app", "Luma Player")
+        root.put("app", "Aureo Player")
         val arr = JSONArray()
         playlist.tracks.forEach { t ->
             val obj = JSONObject()

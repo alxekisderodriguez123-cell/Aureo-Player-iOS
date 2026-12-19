@@ -301,7 +301,7 @@ fun YouTubeScreen(
                     YouTubeStatusCard(
                         iconColor = palette.accentSecondary,
                         title = "Explora música y vídeos en YouTube",
-                        message = "Escribe una canción, artista, concierto en vivo, remix o vídeo para ver los resultados integrados sin salir de Luma Player.",
+                        message = "Escribe una canción, artista, concierto en vivo, remix o vídeo para ver los resultados integrados sin salir de Aureo Player.",
                         actionLabel = null,
                         onAction = null,
                         showLogo = true

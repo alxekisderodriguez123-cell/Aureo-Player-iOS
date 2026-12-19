@@ -19,12 +19,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.xanderai.lumaplayer.data.model.MediaKind
 import com.xanderai.lumaplayer.data.model.MediaPermissionState
 import com.xanderai.lumaplayer.data.model.QueueMediaItem
 import com.xanderai.lumaplayer.data.preferences.AppSettings
+import com.xanderai.lumaplayer.data.repository.MediaLibraryNotifier
 import com.xanderai.lumaplayer.ui.navigation.LumaNavHost
 import com.xanderai.lumaplayer.ui.theme.LumaPlayerTheme
 import kotlinx.coroutines.FlowPreview
@@ -36,6 +38,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private var permissionState by mutableStateOf(MediaPermissionState())
+    private var notificationPermissionGranted by mutableStateOf(true)
+    private var pendingNotificationTab by mutableStateOf<String?>(null)
     private var mediaObserverJob: Job? = null
     private var notificationsPromptedThisSession = false
     private var isInPipMode by mutableStateOf(false)
@@ -49,9 +53,16 @@ class MainActivity : ComponentActivity() {
         val updated = readPermissionState(promptCompleted = true)
         val blocked = !updated.hasAnyAccess && !canShowAnyMediaRationale()
         permissionState = updated.copy(permanentlyDenied = blocked)
+        notificationPermissionGranted = hasNotificationPermission()
         if (updated.hasAnyAccess) {
             refreshLibraryAndObserve()
         }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationPermissionGranted = granted || hasNotificationPermission()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +71,8 @@ class MainActivity : ComponentActivity() {
 
         val app = application as LumaApplication
         app.playbackController.connect()
+        app.repository.ensureNotificationChannels()
+        notificationPermissionGranted = hasNotificationPermission()
 
         val initial = readPermissionState(promptCompleted = false)
         permissionState = initial
@@ -67,6 +80,7 @@ class MainActivity : ComponentActivity() {
             permissionState = initial.copy(promptCompleted = true)
             lifecycleScope.launch {
                 val autoScan = app.preferences.settingsFlow.first().autoScanOnStart
+                requestNotificationPermissionAtStartupIfNeeded(app)
                 startMediaObserverIfNeeded()
                 if (autoScan || app.repository.audioTracks.value.isEmpty()) {
                     app.repository.refreshLibrary()
@@ -76,7 +90,7 @@ class MainActivity : ComponentActivity() {
             requestRequiredPermissions(includeNotifications = true)
         }
 
-        handleExternalViewIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val settings by app.preferences.settingsFlow.collectAsState(initial = AppSettings())
@@ -93,8 +107,12 @@ class MainActivity : ComponentActivity() {
                             pipVideoHeight = height
                         }
                     },
-                    onRequestPermission = { requestRequiredPermissions(includeNotifications = false) },
-                    onOpenAppSettings = { openAppSettings() }
+                    onRequestPermission = { requestRequiredPermissions(includeNotifications = true) },
+                    onOpenAppSettings = { openAppSettings() },
+                    notificationsPermissionGranted = notificationPermissionGranted,
+                    onRequestNotificationPermission = { requestNotificationPermissionFromUi() },
+                    pendingNotificationTab = pendingNotificationTab,
+                    onConsumeNotificationTab = { pendingNotificationTab = null }
                 )
             }
         }
@@ -136,6 +154,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        notificationPermissionGranted = hasNotificationPermission()
         val prev = permissionState
         val current = readPermissionState(
             promptCompleted = prev.promptCompleted || checkAnyMediaPermission()
@@ -156,6 +175,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val targetTab = intent?.getStringExtra(MediaLibraryNotifier.EXTRA_TARGET_TAB)
+        if (!targetTab.isNullOrBlank()) {
+            pendingNotificationTab = targetTab
+            intent.removeExtra(MediaLibraryNotifier.EXTRA_TARGET_TAB)
+        }
         handleExternalViewIntent(intent)
     }
 
@@ -232,6 +261,69 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasNotificationPermission(): Boolean {
+        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return runtimeGranted && NotificationManagerCompat.from(this).areNotificationsEnabled()
+    }
+
+    private suspend fun requestNotificationPermissionAtStartupIfNeeded(app: LumaApplication) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionGranted = hasNotificationPermission()
+            return
+        }
+        val alreadyRequested = app.preferences.wasNotificationPermissionRequested()
+        if (!alreadyRequested && !notificationsPromptedThisSession) {
+            notificationsPromptedThisSession = true
+            app.preferences.setNotificationPermissionRequested(true)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun requestNotificationPermissionFromUi() {
+        val app = application as LumaApplication
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionGranted = hasNotificationPermission()
+            if (!notificationPermissionGranted) {
+                openAppNotificationSettings()
+            }
+            return
+        }
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionGranted = hasNotificationPermission()
+            if (!notificationPermissionGranted) {
+                openAppNotificationSettings()
+            }
+            return
+        }
+        lifecycleScope.launch {
+            val wasRequested = app.preferences.wasNotificationPermissionRequested()
+            val canShowRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                this@MainActivity,
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+            if (!wasRequested || canShowRationale) {
+                notificationsPromptedThisSession = true
+                app.preferences.setNotificationPermissionRequested(true)
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                openAppNotificationSettings()
+            }
+        }
+    }
+
     private fun canShowAnyMediaRationale(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_MEDIA_AUDIO) ||
@@ -242,6 +334,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestRequiredPermissions(includeNotifications: Boolean) {
+        val app = application as LumaApplication
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -254,6 +347,7 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 notificationsPromptedThisSession = true
+                lifecycleScope.launch { app.preferences.setNotificationPermissionRequested(true) }
                 permissions.add(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else {
@@ -267,6 +361,23 @@ class MainActivity : ComponentActivity() {
         } else {
             permissionLauncher.launch(permissions.toTypedArray())
         }
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        runCatching { startActivity(intent) }.onFailure { openAppSettings() }
     }
 
     private fun openAppSettings() {

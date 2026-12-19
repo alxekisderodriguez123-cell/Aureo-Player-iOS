@@ -202,7 +202,7 @@ fun HomeScreen(
                     LumaLogoMark(size = 28.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Luma Player",
+                        text = "Aureo Player",
                         color = palette.textPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
@@ -258,7 +258,7 @@ fun HomeScreen(
                     LumaLogoMark(size = 28.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Luma Player",
+                        text = "Aureo Player",
                         color = palette.textPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold

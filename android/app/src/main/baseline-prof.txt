@@ -1,4 +1,4 @@
-# Luma Player Baseline Profile (ART HRF)
+# Aureo Player Baseline Profile (ART HRF)
 # Pre-compiles startup, navigation, Liquid Glass rendering, scrolling libraries, and playback paths.
 
 # Application & Activity startup

@@ -83,7 +83,7 @@ fun SplashScreen(onFinished: () -> Unit) {
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "Luma Player",
+                    text = "Aureo Player",
                     color = palette.textPrimary,
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold
