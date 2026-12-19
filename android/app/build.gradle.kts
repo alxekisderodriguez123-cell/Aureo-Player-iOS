@@ -5,15 +5,6 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val hasGoogleServicesJson =
-    file("google-services.json").exists() ||
-        file("src/debug/google-services.json").exists() ||
-        file("src/release/google-services.json").exists()
-
-if (hasGoogleServicesJson) {
-    apply(plugin = "com.google.gms.google-services")
-}
-
 val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH").orEmpty()
 val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
 val keyAliasValue = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
@@ -166,11 +157,10 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
-    // Coroutines & JSON Serialization
+    // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // Google Sign-In and OAuth
     implementation("androidx.credentials:credentials:1.3.0")
@@ -181,13 +171,6 @@ dependencies {
     // Google Drive REST v3 and WorkManager
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
-
-    // Firebase AI Logic (Gemini) and App Check
-    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
-    implementation("com.google.firebase:firebase-ai")
-    implementation("com.google.firebase:firebase-appcheck")
-    implementation("com.google.firebase:firebase-appcheck-playintegrity")
-    debugImplementation("com.google.firebase:firebase-appcheck-debug")
 
     // Debug Tooling
     debugImplementation("androidx.compose.ui:ui-tooling")

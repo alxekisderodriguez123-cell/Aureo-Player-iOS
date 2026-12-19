@@ -90,9 +90,6 @@ import com.xanderai.lumaplayer.ui.components.rememberLumaHaptics
 import com.xanderai.lumaplayer.ui.screens.EqualizerScreen
 import com.xanderai.lumaplayer.ui.screens.ExpandedPlayerScreen
 import com.xanderai.lumaplayer.ui.screens.HomeScreen
-import com.xanderai.lumaplayer.data.model.QueueMediaItem
-import com.xanderai.lumaplayer.ui.screens.LumaAiScreen
-import com.xanderai.lumaplayer.ui.screens.LumaPluginsScreen
 import com.xanderai.lumaplayer.ui.screens.MusicLibraryScreen
 import com.xanderai.lumaplayer.ui.screens.PlaylistsScreen
 import com.xanderai.lumaplayer.ui.screens.QueueScreen
@@ -628,11 +625,6 @@ fun LumaNavHost(
                                 onNavigateEqualizer = { navController.navigate("equalizer") },
                                 onNavigateSettings = { selectMainTab(BottomNavTab.SETTINGS) },
                                 onNavigateYouTube = { openYouTubeSearch(null) },
-                                onNavigateLumaAi = {
-                                    navController.navigate("luma_ai") {
-                                        launchSingleTop = true
-                                    }
-                                },
                                 onOpenPlayer = {
                                     if (playbackState.currentKind == MediaKind.VIDEO && !playbackState.videoMinimizedToAudio) {
                                         navController.navigate("video_player")
@@ -1179,45 +1171,6 @@ fun LumaNavHost(
                         YouTubePlayerScreen(
                             videoId = videoId,
                             videoItem = selectedVideo,
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable("luma_ai") {
-                        LumaAiScreen(
-                            repository = app.lumaAiRepository,
-                            onBack = { navController.popBackStack() },
-                            onOpenPlugins = {
-                                navController.navigate("luma_plugins") {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onRequestSystemTrackDelete = { track ->
-                                startPermanentDeleteFlow(track)
-                            },
-                            onPlayExternalAudio = { external ->
-                                val parsedUri = runCatching { Uri.parse(external.audioUrl) }.getOrNull()
-                                if (parsedUri != null && parsedUri.scheme.equals("https", ignoreCase = true)) {
-                                    val syntheticId = -(kotlin.math.abs(external.audioUrl.hashCode().toLong()).coerceAtLeast(1L))
-                                    val item = QueueMediaItem(
-                                        mediaId = syntheticId,
-                                        kind = MediaKind.AUDIO,
-                                        title = external.title,
-                                        subtitle = external.subtitle,
-                                        durationMs = 0L,
-                                        contentUri = parsedUri,
-                                        artUri = null,
-                                        album = external.sourcePluginName
-                                    )
-                                    app.playbackController.playQueueItems(listOf(item), 0)
-                                }
-                            }
-                        )
-                    }
-
-                    composable("luma_plugins") {
-                        LumaPluginsScreen(
-                            repository = app.lumaAiRepository,
                             onBack = { navController.popBackStack() }
                         )
                     }

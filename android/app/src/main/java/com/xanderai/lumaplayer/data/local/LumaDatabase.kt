@@ -311,118 +311,6 @@ interface BackupDao {
     suspend fun upsertRunState(entity: BackupRunStateEntity)
 }
 
-@Entity(
-    tableName = "ai_conversations",
-    indices = [Index("updatedAt")]
-)
-data class AiConversationEntity(
-    @PrimaryKey val id: String,
-    val title: String,
-    val createdAt: Long,
-    val updatedAt: Long,
-    val isPinned: Boolean = false
-)
-
-@Entity(
-    tableName = "ai_messages",
-    indices = [Index("conversationId"), Index(value = ["conversationId", "orderIndex"])]
-)
-data class AiMessageEntity(
-    @PrimaryKey val id: String,
-    val conversationId: String,
-    val role: String,
-    val text: String,
-    val timestampMs: Long,
-    val isError: Boolean,
-    val modelId: String?,
-    val toolSummaries: String? = null,
-    val orderIndex: Int,
-    val attachmentPath: String? = null,
-    val attachmentMimeType: String? = null,
-    val generatedImagePath: String? = null
-)
-
-@Entity(tableName = "ai_plugin_states")
-data class AiPluginStateEntity(
-    @PrimaryKey val pluginId: String,
-    val displayName: String,
-    val description: String,
-    val transportType: String,
-    val endpointUrl: String,
-    val authMode: String,
-    val isBuiltIn: Boolean,
-    val isConnected: Boolean,
-    val isEnabled: Boolean,
-    val accountLabel: String?,
-    val lastError: String?,
-    val discoveredToolsJson: String?,
-    val requestedPermissionsJson: String?,
-    val updatedAt: Long
-)
-
-@Dao
-interface AiChatDao {
-    @Query("SELECT * FROM ai_conversations ORDER BY isPinned DESC, updatedAt DESC")
-    fun observeConversations(): Flow<List<AiConversationEntity>>
-
-    @Query("SELECT * FROM ai_conversations ORDER BY isPinned DESC, updatedAt DESC")
-    suspend fun getConversationsSync(): List<AiConversationEntity>
-
-    @Query("SELECT * FROM ai_conversations WHERE id = :id LIMIT 1")
-    suspend fun getConversation(id: String): AiConversationEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertConversation(entity: AiConversationEntity)
-
-    @Query("UPDATE ai_conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun renameConversation(id: String, title: String, updatedAt: Long)
-
-    @Query("UPDATE ai_conversations SET updatedAt = :updatedAt WHERE id = :id")
-    suspend fun touchConversation(id: String, updatedAt: Long)
-
-    @Query("DELETE FROM ai_conversations WHERE id = :id")
-    suspend fun deleteConversation(id: String)
-
-    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY orderIndex ASC, timestampMs ASC")
-    fun observeMessages(conversationId: String): Flow<List<AiMessageEntity>>
-
-    @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY orderIndex ASC, timestampMs ASC")
-    suspend fun getMessagesSync(conversationId: String): List<AiMessageEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertMessage(entity: AiMessageEntity)
-
-    @Query("DELETE FROM ai_messages WHERE conversationId = :conversationId")
-    suspend fun deleteMessagesForConversation(conversationId: String)
-
-    @Query("DELETE FROM ai_messages WHERE id = :messageId")
-    suspend fun deleteMessage(messageId: String)
-
-    @Transaction
-    suspend fun deleteConversationWithMessages(conversationId: String) {
-        deleteMessagesForConversation(conversationId)
-        deleteConversation(conversationId)
-    }
-}
-
-@Dao
-interface AiPluginDao {
-    @Query("SELECT * FROM ai_plugin_states ORDER BY isBuiltIn DESC, displayName ASC")
-    fun observePluginStates(): Flow<List<AiPluginStateEntity>>
-
-    @Query("SELECT * FROM ai_plugin_states ORDER BY isBuiltIn DESC, displayName ASC")
-    suspend fun getPluginStatesSync(): List<AiPluginStateEntity>
-
-    @Query("SELECT * FROM ai_plugin_states WHERE pluginId = :pluginId LIMIT 1")
-    suspend fun getPluginState(pluginId: String): AiPluginStateEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPluginState(entity: AiPluginStateEntity)
-
-    @Query("DELETE FROM ai_plugin_states WHERE pluginId = :pluginId")
-    suspend fun deletePluginState(pluginId: String)
-}
-
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -434,12 +322,9 @@ interface AiPluginDao {
         TrackMetadataOverrideEntity::class,
         CustomOrderEntity::class,
         BackupTrackStateEntity::class,
-        BackupRunStateEntity::class,
-        AiConversationEntity::class,
-        AiMessageEntity::class,
-        AiPluginStateEntity::class
+        BackupRunStateEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class LumaDatabase : RoomDatabase() {
@@ -450,8 +335,6 @@ abstract class LumaDatabase : RoomDatabase() {
     abstract fun libraryConfigDao(): LibraryConfigDao
     abstract fun customOrderDao(): CustomOrderDao
     abstract fun backupDao(): BackupDao
-    abstract fun aiChatDao(): AiChatDao
-    abstract fun aiPluginDao(): AiPluginDao
 
     companion object {
         @Volatile
@@ -588,6 +471,14 @@ abstract class LumaDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS ai_messages")
+                db.execSQL("DROP TABLE IF EXISTS ai_conversations")
+                db.execSQL("DROP TABLE IF EXISTS ai_plugin_states")
+            }
+        }
+
         fun getInstance(context: Context): LumaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -595,7 +486,7 @@ abstract class LumaDatabase : RoomDatabase() {
                     LumaDatabase::class.java,
                     "luma_player.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -2,7 +2,6 @@ package com.xanderai.lumaplayer.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,8 +84,6 @@ import com.xanderai.lumaplayer.ui.components.ArtworkThumbnail
 import com.xanderai.lumaplayer.ui.components.CoverFlowCarousel
 import com.xanderai.lumaplayer.ui.components.DragPositionBadge
 import com.xanderai.lumaplayer.ui.components.LiquidGlassCard
-import com.xanderai.lumaplayer.ui.components.LumaAiFloatingButton
-import com.xanderai.lumaplayer.ui.components.LumaAiLogoMark
 import com.xanderai.lumaplayer.ui.components.LumaGlassTier
 import com.xanderai.lumaplayer.ui.components.LumaLogoMark
 import com.xanderai.lumaplayer.ui.components.MediaPermissionExplanatoryView
@@ -126,7 +122,6 @@ fun HomeScreen(
     onNavigateEqualizer: () -> Unit,
     onNavigateSettings: () -> Unit,
     onNavigateYouTube: () -> Unit = {},
-    onNavigateLumaAi: () -> Unit = {},
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayTracks: (List<AudioTrack>, Int) -> Unit,
@@ -214,12 +209,6 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
                         haptics.tick()
-                        onNavigateLumaAi()
-                    }) {
-                        LumaAiLogoMark(size = 24.dp)
-                    }
-                    IconButton(onClick = {
-                        haptics.tick()
                         onNavigateYouTube()
                     }) {
                         YouTubeLogoBadge(width = 24.dp, height = 17.dp)
@@ -246,12 +235,6 @@ fun HomeScreen(
         }
         return
     }
-
-    val fabBottomOffset by animateDpAsState(
-        targetValue = if (playbackState.currentMediaId != null) 174.dp else 98.dp,
-        animationSpec = tween(durationMillis = effects.duration(220)),
-        label = "home_luma_fab_offset"
-    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -944,15 +927,6 @@ fun HomeScreen(
             }
         }
     }
-
-        LumaAiFloatingButton(
-            onClick = onNavigateLumaAi,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = fabBottomOffset)
-                .zIndex(8f)
-        )
     }
 }
 

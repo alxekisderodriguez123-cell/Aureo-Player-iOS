@@ -56,15 +56,6 @@
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="video/*" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="com.xanderai.lumaplayer"
-                    android:host="oauth"
-                    android:pathPrefix="/mcp" />
-            </intent-filter>
         </activity>
 
         <!-- Background Media3 Playback Service -->

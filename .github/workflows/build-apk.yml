@@ -23,7 +23,6 @@ jobs:
       ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/luma-release.jks
       LUMA_GOOGLE_WEB_CLIENT_ID: ${{ vars.LUMA_GOOGLE_WEB_CLIENT_ID }}
       LUMA_YOUTUBE_API_KEY: ${{ secrets.LUMA_YOUTUBE_API_KEY }}
-      LUMA_GOOGLE_SERVICES_JSON: ${{ secrets.LUMA_GOOGLE_SERVICES_JSON }}
 
     steps:
       - name: Checkout repository
@@ -53,23 +52,6 @@ jobs:
             echo "Permanent signing keystore prepared."
           else
             echo "Keystore unavailable. Building without permanent signing."
-          fi
-
-      - name: Prepare Firebase configuration (if configured)
-        shell: bash
-        run: |
-          if [ -n "$LUMA_GOOGLE_SERVICES_JSON" ]; then
-            TRIMMED="$(printf '%s' "$LUMA_GOOGLE_SERVICES_JSON" | sed 's/^[[:space:]]*//')"
-            if [[ "$TRIMMED" == \{* ]]; then
-              printf '%s' "$LUMA_GOOGLE_SERVICES_JSON" > "${{ github.workspace }}/android/app/google-services.json"
-            else
-              echo "$LUMA_GOOGLE_SERVICES_JSON" | base64 --decode > "${{ github.workspace }}/android/app/google-services.json"
-            fi
-            echo "Firebase google-services.json prepared from secret."
-          elif [ -f "${{ github.workspace }}/android/app/google-services.json" ]; then
-            echo "Using committed android/app/google-services.json."
-          else
-            echo "Firebase google-services.json not configured yet; building with safe runtime fallback for Luma AI."
           fi
 
       - name: Verify Android SDK
